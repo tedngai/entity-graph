@@ -16,11 +16,14 @@ out/
 # pyvis writes its JS/CSS asset bundle here when visualizing locally
 lib/
 
-# Data (keep samples/ and the gold eval set, ignore bulk drops)
+# Data (keep samples/, the gold eval set and the filings the gold cites;
+# ignore bulk drops)
 data/*
 !data/samples/
 !data/gold/
 !data/gold/**
+!data/filings/
+!data/filings/**
 
 # OS / editor
 .DS_Store

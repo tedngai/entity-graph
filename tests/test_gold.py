@@ -96,3 +96,40 @@ def test_a_leading_the_does_not_block_a_match() -> None:
     theranos = GoldFact(doc="", subject="Theranos", subject_aliases=(), relation="SUED",
                         object="ranos", object_aliases=(), modality="fact", role="fact")
     assert not matches({"subject": "ranos", "relation": "SUED", "object": "ranos"}, theranos)
+
+
+# The three SEC S-1 gold sets. Each cites a filing under data/filings/; the
+# filing is the evidence source, so a gold row whose quote is not in its filing
+# is a broken row, not a hard one.
+FILING_GOLD = [
+    ("anthropic_s1", "anthropicpbc-sx1.md"),
+    ("coreweave_s1", "coreweave-s1.md"),
+    ("cava_s1", "cava-s1.md"),
+]
+
+
+def _squash(text: str) -> str:
+    """Collapse whitespace. The filings wrap mid-sentence, the gold quotes do
+    not, so exact substring matching fails on line breaks alone."""
+    return " ".join(text.split())
+
+
+def test_filing_gold_loads_and_cites_a_real_filing() -> None:
+    for name, filing in FILING_GOLD:
+        gold = load_gold(ROOT / "data" / "gold" / f"{name}.jsonl")
+        assert gold, name
+        assert {fact.role for fact in gold} <= {"fact", "nonfact", "trap"}
+        assert all(fact.doc == filing for fact in gold), name
+        text = _squash((ROOT / "data" / "filings" / filing).read_text(encoding="utf-8"))
+        missing = [fact.evidence for fact in gold
+                   if fact.evidence and _squash(fact.evidence) not in text]
+        assert missing == [], f"{name}: {len(missing)} quotes not in {filing}"
+
+
+def test_filing_gold_has_facts_and_traps() -> None:
+    """A gold set with no traps cannot measure a leak, and one with no facts
+    cannot measure recall."""
+    for name, _ in FILING_GOLD:
+        gold = load_gold(ROOT / "data" / "gold" / f"{name}.jsonl")
+        roles = {fact.role for fact in gold}
+        assert "fact" in roles and "trap" in roles, name
