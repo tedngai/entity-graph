@@ -186,3 +186,33 @@ def test_extract_document_adds_reader_relations_on_every_window(monkeypatch) -> 
     result = extract_document(BaselineExtractor(), text, "doc", config)
     targets = {r.target_surface for r in result.relations if r.source_surface == "Reader"}
     assert targets == {f"Alpha{i}" for i in range(0, 8, 2)}
+
+
+def test_chunk_structure_preserves_offsets_and_breaks_at_headings() -> None:
+    from entity_graph.chunking import chunk_document, chunk_structure
+
+    doc = (
+        "# Governance\n\n"
+        "Karen Boone chairs the audit committee.\n\n"
+        "Jack Cogen is also a member.\n\n"
+        "# Underwriting\n\n"
+        "| Firm | Shares |\n|---|---|\n| J.P. Morgan | 100 |\n"
+    )
+    chunks = chunk_structure(doc, max_chars=200)
+    assert len(chunks) == 2
+    assert chunks[0].text.startswith("# Governance")
+    assert chunks[1].text.startswith("# Underwriting")
+    for c in chunks:
+        assert doc[c.start:c.end] == c.text
+
+    # Oversized single paragraph falls back to sentence windows without losing offsets.
+    big = " ".join(f"Sentence number {i} mentions Alpha Labs." for i in range(40))
+    big_chunks = chunk_structure(big, max_chars=250)
+    assert len(big_chunks) >= 4
+    for c in big_chunks:
+        assert big[c.start:c.end] == c.text
+
+    cfg_struct = Config(chunk_mode="structure", chunk_structure_max_chars=200)
+    assert len(chunk_document(doc, cfg_struct)) == 2
+    cfg_sent = Config(chunk_mode="sentence", chunk_max_sentences=2, chunk_overlap_sentences=0)
+    assert len(chunk_document(doc, cfg_sent)) >= 2

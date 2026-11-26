@@ -21,21 +21,35 @@ from .extract.jev import (
     SystemOneClient,
     judge_relations,
 )
+from .extract.llm_gate import judge_relations as llm_judge_relations
 from .extract.ontology import is_symmetric
 from .extract.profiles import get_profile
 from .resolve import add_alias, entity_for_surface_in_doc, ensure_entity
+from .self_reference import find_self_reference
 from .temporal import fact_validity
 
 log = logging.getLogger(__name__)
 
 
-def _judge_rows(config: Config, client: SystemOneClient | None, rows: list) -> dict:
-    """Jev when a key is set; otherwise the local Decide gate. Empty if neither runs."""
-    if client is None or not rows:
+def _judge_rows(
+    config: Config,
+    client: SystemOneClient | None,
+    rows: list,
+    *,
+    validate: bool = True,
+    doc_refs: dict[int, tuple[str, tuple[str, ...]]] | None = None,
+) -> dict:
+    """Run the configured relation gate (auto | jev | llm | decide).
+
+    ``auto`` preserves historical precedence: Jev when enabled, else Decide.
+    ``llm`` runs the independent LLM verification pass (D49).
+    """
+    if not validate or not rows:
         return {}
     claims = [
         {
             "id": pid,
+            "doc_id": doc_id,
             "subject": src,
             "relation": relation,
             "object": dst,
@@ -43,17 +57,52 @@ def _judge_rows(config: Config, client: SystemOneClient | None, rows: list) -> d
             "source_type": source_type or "",
             "target_type": target_type or "",
         }
-        for pid, _doc, src, dst, relation, evidence, _ex, _conf, source_type, target_type in rows
+        for pid, doc_id, src, dst, relation, evidence, _ex, _conf, source_type, target_type in rows
     ]
-    if client.enabled:
+    backend = (config.gate_backend or "auto").strip().lower()
+    specs = get_document_profile(config.doc_profile).ontology.relation_specs
+
+    if backend == "llm":
+        # Group by document so each document passes its own self-reference.
+        by_doc: dict[int, list[dict]] = {}
+        for claim in claims:
+            by_doc.setdefault(int(claim["doc_id"]), []).append(claim)
+        verdicts: dict = {}
+        for doc_id, doc_claims in by_doc.items():
+            self_name, self_terms = (doc_refs or {}).get(doc_id, (None, ()))
+            verdicts.update(
+                llm_judge_relations(
+                    doc_claims,
+                    config=config,
+                    specs=specs,
+                    self_name=self_name,
+                    self_terms=self_terms,
+                )
+            )
+        log.info("LLM gate judged %d/%d relation proposals", len(verdicts), len(rows))
+        return verdicts
+
+    if backend == "decide":
+        verdicts = decide_judge_relations(
+            claims, model=config.decide_model, device=config.decide_device, specs=specs,
+        )
+        if verdicts:
+            log.info("Decide judged %d/%d relation proposals", len(verdicts), len(rows))
+        return verdicts
+
+    if client is not None and client.enabled:
         verdicts = judge_relations(
             client, claims, profile=get_profile(config.systemone_profile)
         )
         log.info("Jev judged %d/%d relation proposals", len(verdicts), len(rows))
         return verdicts
+
+    if backend == "jev":
+        log.warning("GATE_BACKEND=jev but no SystemOne key is configured.")
+        return {}
+
     verdicts = decide_judge_relations(
-        claims, model=config.decide_model, device=config.decide_device,
-        specs=get_document_profile(config.doc_profile).ontology.relation_specs,
+        claims, model=config.decide_model, device=config.decide_device, specs=specs,
     )
     if verdicts:
         log.info("Decide judged %d/%d relation proposals", len(verdicts), len(rows))
@@ -147,8 +196,12 @@ def build_from_proposals(config: Config | None = None, validate: bool = True) ->
     (D27). Returns the number of edges built.
     """
     config = config or load_config()
-    client = SystemOneClient(config) if validate else None
-    remote_gate = client is not None and client.enabled
+    backend = (config.gate_backend or "auto").strip().lower()
+    client = SystemOneClient(config) if (validate and backend in ("auto", "jev")) else None
+    remote_gate = validate and (
+        (backend == "llm" and bool(config.llm_api_key))
+        or (client is not None and client.enabled)
+    )
     specs = get_document_profile(config.doc_profile).ontology.relation_specs
     built = 0
     awaiting = 0
@@ -162,7 +215,15 @@ def build_from_proposals(config: Config | None = None, validate: bool = True) ->
             """
         )
         rows = cur.fetchall()
-        verdicts = _judge_rows(config, client, rows)
+        doc_refs: dict[int, tuple[str, tuple[str, ...]]] = {}
+        if validate and backend == "llm" and rows:
+            doc_ids = sorted({r[1] for r in rows})
+            cur.execute("SELECT id, raw_text FROM documents WHERE id = ANY(%s)", (doc_ids,))
+            for did, raw_text in cur.fetchall():
+                ref = find_self_reference(raw_text or "")
+                if ref is not None:
+                    doc_refs[did] = (ref.short, ref.terms)
+        verdicts = _judge_rows(config, client, rows, validate=validate, doc_refs=doc_refs)
 
         for (pid, doc_id, src, dst, relation, evidence, extractor, confidence,
              source_type, target_type) in rows:

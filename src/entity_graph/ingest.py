@@ -43,39 +43,48 @@ def ingest_directory(input_dir: str | Path, config: Config | None = None) -> lis
         raise FileNotFoundError(f"Input directory not found: {root}")
 
     doc_ids: list[int] = []
-    with connect(config) as conn, conn.cursor() as cur:
-        for path in sorted(p for p in root.rglob("*") if p.is_file()):
-            parsed = read_document(path)
-            if parsed is None:
-                continue
-            text, content_type = parsed
-            if not text.strip():
-                log.info("Skipping empty file %s", path)
-                continue
-            if config.preprocess_ocr and looks_like_ocr(text):
-                cleaned = clean_ocr_text(text)
-                log.info(
-                    "Preprocessed OCR text for %s (%d -> %d chars)",
-                    path.name,
-                    len(text),
-                    len(cleaned),
-                )
-                text = cleaned
-            checksum = hashlib.sha256(text.encode("utf-8")).hexdigest()
-            cur.execute(
-                """
-                INSERT INTO documents
-                    (doc_key, title, source_uri, content_type, raw_text, checksum)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT (checksum) DO NOTHING
-                RETURNING id
-                """,
-                (str(path), path.stem, path.resolve().as_uri(), content_type, text, checksum),
-            )
-            row = cur.fetchone()
-            if row:
-                doc_ids.append(row[0])
-                log.info("Ingested %s -> document %s", path.name, row[0])
-            else:
-                log.info("Skipped %s (duplicate content)", path.name)
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        doc_id = ingest_file(path, config)
+        if doc_id:
+            doc_ids.append(doc_id)
     return doc_ids
+
+
+def ingest_file(path: Path, config: Config | None = None) -> int | None:
+    """Ingest a single file. Returns the document id, or None if skipped."""
+    config = config or load_config()
+    path = Path(path)
+    parsed = read_document(path)
+    if parsed is None:
+        return None
+    text, content_type = parsed
+    if not text.strip():
+        log.info("Skipping empty file %s", path)
+        return None
+    if config.preprocess_ocr and looks_like_ocr(text):
+        cleaned = clean_ocr_text(text)
+        log.info(
+            "Preprocessed OCR text for %s (%d -> %d chars)",
+            path.name,
+            len(text),
+            len(cleaned),
+        )
+        text = cleaned
+    checksum = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    with connect(config) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO documents
+                (doc_key, title, source_uri, content_type, raw_text, checksum)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (checksum) DO NOTHING
+            RETURNING id
+            """,
+            (str(path), path.stem, path.resolve().as_uri(), content_type, text, checksum),
+        )
+        row = cur.fetchone()
+        if row:
+            log.info("Ingested %s -> document %s", path.name, row[0])
+            return row[0]
+    log.info("Skipped %s (duplicate content)", path.name)
+    return None

@@ -16,6 +16,7 @@ from tests and from ``entity-graph --help`` without the extraction extras.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 # Sentence terminators, closing punctuation that belongs to the sentence, and
@@ -175,3 +176,91 @@ def chunk_text(
         step = max(1, count - overlap)
         i += step
     return chunks
+
+
+_BLANK_LINE = re.compile(r"\n[ \t]*\n")
+
+
+def _is_heading(block: str) -> bool:
+    stripped = block.lstrip()
+    if not stripped:
+        return False
+    if stripped.startswith("#"):
+        return True
+    first_line = stripped.splitlines()[0].strip()
+    return 3 < len(first_line) < 90 and first_line.isupper() and "\n" not in stripped
+
+
+def chunk_structure(text: str, *, max_chars: int = 3200) -> list[Chunk]:
+    """Split ``text`` into structure-aware paragraph/section chunks (D50).
+
+    Groups blank-line separated blocks (paragraphs, bios, markdown tables) up
+    to ``max_chars``, breaking cleanly before markdown headings and ALL-CAPS
+    section titles. If a single unbroken block exceeds ``max_chars * 1.5``, it
+    falls back to ``chunk_text`` on that block and rebases offsets so every
+    chunk still satisfies ``chunk.text == text[chunk.start:chunk.end]``.
+    """
+    if not text or not text.strip():
+        return []
+    max_chars = max(200, max_chars)
+
+    blocks: list[tuple[int, int]] = []
+    pos = 0
+    for match in _BLANK_LINE.finditer(text):
+        if text[pos:match.start()].strip():
+            blocks.append((pos, match.start()))
+        pos = match.end()
+    if pos < len(text) and text[pos:].strip():
+        blocks.append((pos, len(text)))
+
+    chunks: list[Chunk] = []
+    cur_start: int | None = None
+    cur_end: int | None = None
+
+    def flush() -> None:
+        nonlocal cur_start, cur_end
+        if cur_start is not None and cur_end is not None:
+            chunks.append(
+                Chunk(text=text[cur_start:cur_end], start=cur_start, end=cur_end, index=len(chunks))
+            )
+        cur_start = cur_end = None
+
+    for s, e in blocks:
+        block_text = text[s:e]
+        if (e - s) > int(max_chars * 1.5):
+            flush()
+            for sub in chunk_text(block_text, max_sentences=24, overlap=2, max_chars=max_chars):
+                chunks.append(
+                    Chunk(
+                        text=text[s + sub.start : s + sub.end],
+                        start=s + sub.start,
+                        end=s + sub.end,
+                        index=len(chunks),
+                    )
+                )
+            continue
+        if cur_start is not None and (_is_heading(block_text) or (e - cur_start) > max_chars):
+            flush()
+        if cur_start is None:
+            cur_start = s
+        cur_end = e
+        if cur_start is not None and (cur_end - cur_start) >= max_chars:
+            flush()
+    flush()
+    return chunks
+
+
+def chunk_document(text: str, config) -> list[Chunk]:
+    """Chunk ``text`` using the strategy selected by ``config.chunk_mode``."""
+    mode = (getattr(config, "chunk_mode", "sentence") or "sentence").strip().lower()
+    if mode == "structure":
+        return chunk_structure(
+            text,
+            max_chars=getattr(config, "chunk_structure_max_chars", 3200),
+        )
+    return chunk_text(
+        text,
+        max_sentences=config.chunk_max_sentences,
+        overlap=config.chunk_overlap_sentences,
+        max_chars=config.chunk_max_chars,
+    )

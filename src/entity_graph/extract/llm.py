@@ -109,7 +109,12 @@ class LlmExtractor:
         self.timeout = timeout
         self.last_usage: dict = {}
         self.max_tokens = max_tokens if max_tokens is not None else config.llm_max_tokens
-        self.extra = dict(extra or {})
+        if extra is not None:
+            self.extra = dict(extra)
+        elif config.llm_enable_thinking is not None:
+            self.extra = {"chat_template_kwargs": {"enable_thinking": config.llm_enable_thinking}}
+        else:
+            self.extra = {}
         self.headers = {"Content-Type": "application/json"}
         if config.openrouter_referer:
             self.headers["HTTP-Referer"] = config.openrouter_referer
@@ -147,6 +152,48 @@ class LlmExtractor:
                 raise
             payload.pop("response_format")
             body = self._post(payload)
+        usage = body.get("usage") or {}
+        try:
+            choice = body["choices"][0]
+            content = choice["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError(f"Unexpected LLM response: {body!r}") from exc
+        if not content:
+            raise RuntimeError(
+                f"LLM returned no content (finish_reason={choice.get('finish_reason')!r})"
+            )
+        return content, usage
+
+    def _chat_json_schema(
+        self,
+        messages: list[dict],
+        schema: dict,
+        *,
+        name: str = "response",
+        temperature: float = 0.0,
+    ) -> tuple[str, dict]:
+        """Request strict JSON Schema output, falling back to ``json_object``."""
+        if not self.enabled:
+            raise RuntimeError(
+                "No LLM API key. Set LLM_API_KEY or OPENROUTER_API_KEY."
+            )
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": self.max_tokens,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": name, "strict": True, "schema": schema},
+            },
+            **self.extra,
+        }
+        try:
+            body = self._post(payload)
+        except RuntimeError as exc:
+            if "response_format" not in str(exc) and "json_schema" not in str(exc):
+                raise
+            return self._chat_full(messages, temperature=temperature)
         usage = body.get("usage") or {}
         try:
             choice = body["choices"][0]

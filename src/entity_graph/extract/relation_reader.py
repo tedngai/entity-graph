@@ -143,10 +143,15 @@ class RelationReader:
             # pratt-medium is a reasoning model: uncapped it reasoned 32,768
             # tokens and answered nothing; at "low" it answers in ~1,400 tokens
             # and still finds counsel (with thinking off it did not).
+            # Local vLLM reasoning models (ERNIE-5.5, GLM-5.3) use
+            # LLM_ENABLE_THINKING=false instead.
             config = load_config()
-            effort = config.llm_reasoning_effort
-            llm = LlmExtractor(timeout=config.llm_timeout,
-                               extra={"reasoning_effort": effort} if effort else None)
+            extra: dict | None = None
+            if config.llm_enable_thinking is not None:
+                extra = {"chat_template_kwargs": {"enable_thinking": config.llm_enable_thinking}}
+            elif config.llm_reasoning_effort:
+                extra = {"reasoning_effort": config.llm_reasoning_effort}
+            llm = LlmExtractor(timeout=config.llm_timeout, extra=extra)
         self.llm = llm
 
     @property
@@ -238,7 +243,8 @@ class RelationReader:
                 h, t = (h if h >= 0 else t), (t if t >= 0 else h)
                 evidence = _evidence_for(text, max(h, 0), max(t, 0), (head, tail))
             proposals.append(RelationProposal(
-                source_surface=head, target_surface=tail, relation=stored_relation(name),
+                source_surface=_squash(head), target_surface=_squash(tail),
+                relation=stored_relation(name),
                 evidence=evidence, confidence=CONFIDENCE,
                 source_type=sorted(head_labels)[0], target_type=sorted(tail_labels)[0],
                 extractor=self.name,

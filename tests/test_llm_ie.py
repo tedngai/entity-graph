@@ -152,3 +152,26 @@ def test_an_answer_may_use_a_relation_the_window_did_not_list() -> None:
     result = extractor.extract("Fenwick & West LLP reviewed Sonos, Inc. in March.")
     assert "- auditor_of:" not in llm.prompts[0]
     assert [r.relation for r in result.relations] == ["AUDITOR_OF"]
+
+
+def test_llm_ie_normalizes_newlines_and_nbsp_in_relation_endpoints() -> None:
+    wrapped = "Mr.\u00a0Hastings joined our board of\n\ndirectors in 2024."
+    reply = {
+        "entities": [
+            {"text": "Mr.\u00a0Hastings", "type": "person"},
+            {"text": "board of\n\ndirectors", "type": "organization"},
+        ],
+        "relations": [
+            {"head": "Mr.\u00a0Hastings", "relation": "member_of", "tail": "board of\n\ndirectors",
+             "evidence": "Mr.\u00a0Hastings joined our board of\n\ndirectors in 2024."},
+        ],
+    }
+    extractor, _ = _extractor(reply)
+    result = extractor.extract(wrapped, "doc")
+    # Mentions preserve exact document offsets (invariant #1).
+    for m in result.mentions:
+        assert wrapped[m.start:m.end] == m.surface
+    # Relation endpoints have clean single-space surfaces (D51).
+    assert [(r.source_surface, r.relation, r.target_surface) for r in result.relations] == [
+        ("Mr. Hastings", "MEMBER_OF", "board of directors")
+    ]

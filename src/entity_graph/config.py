@@ -44,6 +44,11 @@ class Config:
     decide_model: str = "fastino/GLiNER2.5-Decide"
     decide_device: str = "auto"
 
+    # Relation gate backend (D49): auto | jev | llm | decide.
+    # auto keeps historical precedence (Jev when enabled, else local Decide).
+    # llm runs the independent LLM verification pass (extract/llm_gate.py).
+    gate_backend: str = "auto"
+
     # LLM escalation (PROGRESS P4.5; opt-in). OpenAI-compatible chat completions.
     # Endpoint/model/key are inferred in load_config(): a bare PRATT_LLM_API_KEY
     # selects the Pratt router (POST /v1/chat/completions, model pratt-medium);
@@ -61,6 +66,9 @@ class Config:
     # "none" turns reasoning off on pratt-high and pratt-agent (~3 s, ~1.7k
     # tokens a window, like pratt-medium at "low").
     llm_reasoning_effort: str = "low"
+    # Explicit chat_template_kwargs.enable_thinking toggle for local vLLM
+    # reasoning models (e.g. ERNIE-5.5, GLM-5.3). None sends nothing.
+    llm_enable_thinking: bool | None = None
     escalate: bool = False
     # LLM relation reader per window (D33): off | all.
     relation_reader: str = "off"
@@ -69,10 +77,27 @@ class Config:
     relation_cues: bool = True
     escalation_confidence: float = 0.5
 
-    # Long-document chunking: sentence windows with overlap (see chunking.py)
+    # Long-document chunking: sentence windows or structure-aware sections (D50).
+    # CHUNK_MODE=sentence (default) uses overlapping sentence windows;
+    # CHUNK_MODE=structure groups headings and paragraph blocks up to
+    # chunk_structure_max_chars (keeping tables and multi-sentence bios intact).
+    chunk_mode: str = "sentence"
     chunk_max_sentences: int = 8
     chunk_overlap_sentences: int = 2
     chunk_max_chars: int = 1200
+    chunk_structure_max_chars: int = 3200
+
+    # Claim extraction for the critical reading layer (see claims.py). Any
+    # OpenAI-compatible chat endpoint; defaults to the local vLLM server.
+    claims_llm_url: str = "http://192.0.2.10:8000/v1/chat/completions"
+    claims_llm_model: str = "nvidia/GLM-5.3-Flash-FP4-Local"
+    claims_llm_api_key: str = ""
+    claims_max_chars: int = 1600
+    claims_max_per_chunk: int = 8
+    claims_max_tokens: int = 900
+    claims_concurrency: int = 4
+    claims_temperature: float = 0.0
+    claims_timeout: int = 180
 
     # OCR preprocessing (see preprocess.py): strip page scaffolding and inline
     # footnote markers, rejoin pages, de-hyphenate, and normalise quotes before
@@ -168,20 +193,43 @@ def load_config() -> Config:
         ),
         decide_model=env("DECIDE_MODEL", "fastino/GLiNER2.5-Decide"),
         decide_device=env("DECIDE_DEVICE", env("GLINER_DEVICE", "auto")),
+        gate_backend=env("GATE_BACKEND", "auto").strip().lower(),
         llm_url=env("LLM_URL", llm_url_default),
         llm_api_key=env("LLM_API_KEY", "") or llm_key_default,
         llm_model=env("LLM_MODEL", llm_model_default),
         llm_max_tokens=int(env("LLM_MAX_TOKENS", "2048")),
         llm_timeout=float(env("LLM_TIMEOUT", "120")),
         llm_reasoning_effort=env("LLM_REASONING_EFFORT", "low").strip().lower(),
+        llm_enable_thinking=(
+            False
+            if env("LLM_ENABLE_THINKING", "").strip().lower() in ("0", "false", "no", "off")
+            else (
+                True
+                if env("LLM_ENABLE_THINKING", "").strip().lower() in ("1", "true", "yes", "on")
+                else None
+            )
+        ),
         escalate=env("EXTRACTION_ESCALATE", "").strip().lower() in ("1", "true", "yes"),
         relation_reader=env("RELATION_READER", "off").strip().lower(),
         relation_cues=env("RELATION_CUES", "on").strip().lower()
         not in ("0", "false", "no", "off"),
         escalation_confidence=float(env("ESCALATION_CONFIDENCE", "0.5")),
+        chunk_mode=env("CHUNK_MODE", "sentence").strip().lower(),
         chunk_max_sentences=int(env("CHUNK_MAX_SENTENCES", "8")),
         chunk_overlap_sentences=int(env("CHUNK_OVERLAP_SENTENCES", "2")),
         chunk_max_chars=int(env("CHUNK_MAX_CHARS", "1200")),
+        chunk_structure_max_chars=int(env("CHUNK_STRUCTURE_MAX_CHARS", "3200")),
+        claims_llm_url=env(
+            "CLAIMS_LLM_URL", "http://192.0.2.10:8000/v1/chat/completions"
+        ),
+        claims_llm_model=env("CLAIMS_LLM_MODEL", "nvidia/GLM-5.3-Flash-FP4-Local"),
+        claims_llm_api_key=env("CLAIMS_LLM_API_KEY", ""),
+        claims_max_chars=int(env("CLAIMS_MAX_CHARS", "1600")),
+        claims_max_per_chunk=int(env("CLAIMS_MAX_PER_CHUNK", "8")),
+        claims_max_tokens=int(env("CLAIMS_MAX_TOKENS", "900")),
+        claims_concurrency=int(env("CLAIMS_CONCURRENCY", "4")),
+        claims_temperature=float(env("CLAIMS_TEMPERATURE", "0.0")),
+        claims_timeout=int(env("CLAIMS_TIMEOUT", "180")),
         preprocess_ocr=env("PREPROCESS_OCR", "true").strip().lower()
         not in ("0", "false", "no"),
         systemone_url=env("SYSTEMONE_URL", jev_url_default),

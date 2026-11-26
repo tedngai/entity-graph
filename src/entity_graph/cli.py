@@ -116,6 +116,22 @@ def _parser() -> argparse.ArgumentParser:
         help="score current facts already stored in Postgres",
     )
 
+
+    p_claims = sub.add_parser(
+        "claims",
+        help="extract a claim ledger (propositions + quotes + offsets) for review",
+    )
+    p_claims.add_argument("--input", default=None,
+                          help="file or directory to ingest before extracting")
+    p_claims.add_argument("--doc-id", type=int, action="append", default=None,
+                          help="document id to process (repeatable; default: all)")
+    p_claims.add_argument("--limit", type=int, default=None,
+                          help="max chunks to process per document (pilot mode)")
+    p_claims.add_argument("--restart", action="store_true",
+                          help="re-process chunks that already have claims")
+    p_claims.add_argument("--stats", action="store_true",
+                          help="print the ledger summary and exit")
+
     return parser
 
 
@@ -276,8 +292,67 @@ def main(argv: list[str] | None = None) -> int:
             print()
             print(format_report(analyze_graph(graph)))
 
+    elif args.command == "claims":
+        return _claims(args, config)
     elif args.command == "eval":
         return _eval(args, config)
+    return 0
+
+
+def _claims(args, config) -> int:
+    """Extract claims (propositions anchored to verbatim quotes) and summarise."""
+    from .claims import document_ids, extract_document_claims
+
+    if args.input:
+        from .ingest import ingest_directory, ingest_file, read_document
+
+        p = Path(args.input)
+        if p.is_dir():
+            ingest_directory(p, config)
+        else:
+            if read_document(p) is None:
+                print(f"unsupported input: {p}")
+                return 2
+            ingest_file(p, config)
+
+    if args.stats:
+        from .db import connect
+
+        with connect(config) as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT title, claims, allegations, checkable, unfalsifiable,"
+                " doctrinal, rhetorical, verified FROM v_claim_stats"
+                " WHERE claims > 0 ORDER BY claims DESC"
+            )
+            rows = cur.fetchall()
+        if not rows:
+            print("no claims stored yet")
+            return 0
+        print(f"{'document':44} {'claims':>6} {'alleg':>6} {'check':>6} "
+              f"{'unfals':>6} {'doctr':>6} {'rhet':>6} {'verif':>6}")
+        for r in rows:
+            title = (r[0] or "untitled")[:43]
+            print(f"{title:44} {r[1]:>6} {r[2]:>6} {r[3]:>6} {r[4]:>6} "
+                  f"{r[5]:>6} {r[6]:>6} {r[7]:>6}")
+        return 0
+
+    targets = args.doc_id or [d for d, _ in document_ids(config)]
+    if not targets:
+        print("no documents in the database; pass --input <file|dir>")
+        return 2
+
+    total = 0
+    for doc_id in targets:
+        stats = extract_document_claims(
+            doc_id, config, limit_chunks=args.limit, restart=args.restart
+        )
+        print(
+            f"doc {doc_id}: {stats.chunks} chunks, {stats.processed} processed, "
+            f"{stats.stored} claims stored, {stats.rejected_unlocated} quotes "
+            f"unlocated, {stats.errors} chunk errors"
+        )
+        total += stats.stored
+    print(f"total claims stored: {total}")
     return 0
 
 

@@ -1766,3 +1766,95 @@ byte-identical prompts with cues on and off. Completion tokens did not change:
 the saving is in prompt tokens only.
 
 **Adopted** by the user on 2026-11-08: on by default for every profile.
+
+## D48 — Claims are first-class rows with validated offsets; verdicts are separate and append-only
+
+**Decision.** Critical reading runs on a `claims` table (migrations 004/005): each row
+holds an atomic proposition, the verbatim quote it came from, absolute
+`char_start`/`char_end` into `documents.raw_text`, a modality
+(asserts/alleges/quotes/denies/questions/prescribes), a claim type, a
+verifiability class and a one-line verification route. Truth is recorded
+separately in `claim_verdicts`, append-only, latest row wins in `v_claims`.
+
+**Why.** The fact store answers "who did what to whom". A skeptical reading needs
+"what does this document assert, where exactly, and could it be tested" — a
+different object with different invariants. Splitting extraction from
+verification keeps the extractor from grading its own homework, and lets a
+verdict be revised when scholarship moves without touching the claim.
+
+**Extraction contract.** The LLM is forced into a JSON schema
+(`response_format=json_schema`, thinking disabled) and every returned quote is
+re-located in the source text (`locate_quote`, exact then
+whitespace/quote-normalised). A claim whose quote cannot be found is **dropped
+and counted**, never stored with a guessed offset — so `char_start:char_end` is
+always re-readable in `documents.raw_text`. Chunks are processed concurrently
+(default 4); the run is resumable per `chunk_index`.
+
+**Consequences.** `entity-graph claims` extracts; `scripts/claims_ledger.py`
+renders; `scripts/claim_verdict.py` records verdicts. The verdict vocabulary
+includes `PRESCRIPTION` and `DOCTRINAL` so that policy recommendations and
+theological premises are not falsely scored as failed factual claims, and
+`NO_CONTEMPORANEOUS_SOURCE` so a late, interested source is distinguishable from
+a mere absence of evidence.
+
+## D49 — Independent LLM verification gate (`GATE_BACKEND=llm`) and thinking toggle
+
+**Status:** accepted · **Date:** 2026-11-26
+
+**Context.** In the 5-dataset benchmark (`ENTITY_GRAPH_COMPARISON_V2.md`, local
+LAN vLLM `baidu/ERNIE-5.5-Flash-Preview`), running `llm_ie` with the local
+`GLiNER2.5-Decide` gate achieved 148/227 (65.2%) fact-gate recall (0 trap leaks,
+314 s gate time). Swapping ONLY the gate to an independent LLM verification pass
+on the exact same proposals raised recall to 183/227 (80.6%, +35 true facts),
+kept trap leaks at 0, and halved gate wall time (156 s) at zero API cost on the
+LAN vLLM.
+
+**Decision.** Add `src/entity_graph/extract/llm_gate.py`, selectable via
+`GATE_BACKEND=llm` (`auto` keeps historical Jev-then-Decide precedence; `decide`
+forces local Decide). The gate sends batches of 20 proposals with strict JSON
+Schema (`LlmExtractor._chat_json_schema`, falling back to `json_object`), passes
+the active profile's `RELATION_MEANINGS` and document `self_reference`, and
+returns `RelationJudgment(source="llm")` compatible with `gate.should_promote()`
+and D22 retry (`remote_gate=True`). Also add `LLM_ENABLE_THINKING=false|true` so
+local reasoning models work without exhausting completion tokens on hidden
+thinking. Wired into both `graph_store.build_from_proposals` and
+`probe.gate_probe`.
+
+## D50 — Structure-aware chunking (`CHUNK_MODE=structure`)
+
+**Status:** accepted (opt-in) · **Date:** 2026-11-26
+
+**Context.** Fixed 8-sentence / 1,200-char windows split multi-sentence bios and
+tables across boundaries, causing `llm_ie` to miss all 3 CoreWeave co-founders
+and `Instacart ACQUIRED Eversight` in the 2026-11-26 benchmark. Structure-aware
+chunks (headings and blank-line paragraph blocks up to ~3,200 chars) cut LLM
+extraction calls by 55% (120 vs 269) and total tokens by 11% while reading 51%
+more characters.
+
+**Decision.** Add `chunk_structure()` and `chunk_document()` to `chunking.py`,
+selected via `CHUNK_MODE=structure` (`CHUNK_STRUCTURE_MAX_CHARS=3200`; default
+remains `sentence` for backwards compatibility). Breaks before markdown headings
+and ALL-CAPS section headers, falls back to sentence windows for oversized
+unbroken blocks, and preserves exact document offsets (`text[start:end] == text`)
+in every chunk. Wired into `pipeline.extract_document` and `probe.probe`.
+
+## D51 — Whitespace/NBSP normalization on proposal surfaces and ambiguity-safe alias collapse
+
+**Status:** accepted · **Date:** 2026-11-26
+
+**Context.** Hard-wrapped SEC filings produced entity surfaces containing raw
+newlines and NBSP (`"board of\n\ndirectors"`, `"Mr.\xa0Hastings"`) on
+`RelationProposal` endpoints, splitting identical entities before resolution.
+Separately, aggressive substring alias merging over-merged distinct subsidiaries
+(`Amazon` -> `Amazon Web Services`, D34) or shared surnames (`Amodei` across
+Dario and Daniela).
+
+**Decision.** Normalize whitespace/NBSP on `RelationProposal` endpoints in
+`relation_reader._check` (while keeping `Mention.surface` exact for provenance
+invariant #1), add whitespace-collapsed fallback matching in
+`resolve.entity_for_surface_in_doc`, and add `canonical_org_key()` +
+`collapse_surface_aliases()` in `resolve.py` (wired into `_document_terms`):
+persons collapse shorter title/surname variants only when a single unambiguous
+full name shares the surname, and organizations collapse exact legal-suffix and
+leading-`the` variants without merging distinct content words.
+

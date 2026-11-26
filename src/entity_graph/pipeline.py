@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from .chunking import Chunk, chunk_text
+from .chunking import Chunk, chunk_document, chunk_text
 from .config import Config, load_config
 from .coordination import expand_coordination
 from .db import connect
@@ -165,12 +165,7 @@ def extract_document(extractor: Extractor, text: str, doc_key: str,
     definition found elsewhere in the document.
     """
     ref = ref or find_self_reference(text)
-    chunks = chunk_text(
-        text,
-        max_sentences=config.chunk_max_sentences,
-        overlap=config.chunk_overlap_sentences,
-        max_chars=config.chunk_max_chars,
-    )
+    chunks = chunk_document(text, config)
     # The LLM-only backend already reads relations; the reader would repeat it.
     reader = None if getattr(extractor, "reads_self_reference", False) else _relation_reader(config)
     if len(chunks) <= 1:

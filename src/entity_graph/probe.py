@@ -20,8 +20,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .chunking import chunk_text
+from .chunking import chunk_document
 from .config import Config
+from .doc_profiles import get_document_profile
 from .eval_facts import GoldFact, load_gold, matches
 
 _SPACE = re.compile(r"\s+")
@@ -69,6 +70,8 @@ class ProbeResult:
     # Windows read only because they name both ends of a fact whose quote no
     # window holds (D44).
     name_windows: int = 0
+    self_name: str | None = None
+    self_terms: tuple[str, ...] = ()
 
     @property
     def recall(self) -> float:
@@ -81,12 +84,7 @@ def probe(gold_path: str | Path, text: str, config: Config, extractor) -> ProbeR
     from .self_reference import find_self_reference
 
     gold = load_gold(gold_path)
-    chunks = chunk_text(
-        text,
-        max_sentences=config.chunk_max_sentences,
-        overlap=config.chunk_overlap_sentences,
-        max_chars=config.chunk_max_chars,
-    )
+    chunks = chunk_document(text, config)
     wanted, by_name = _gold_windows(chunks, gold)
     # Each window goes through extract_document, so any document-level step
     # it applies to a single window applies here too.
@@ -112,6 +110,8 @@ def probe(gold_path: str | Path, text: str, config: Config, extractor) -> ProbeR
         leaked=[any(matches(p, g) for p in predictions) for g in traps],
         windows=len(wanted),
         name_windows=by_name,
+        self_name=ref.short if ref else None,
+        self_terms=ref.terms if ref else (),
     )
 
 
@@ -135,15 +135,15 @@ def gate_probe(result: ProbeResult, config: Config) -> str:
     """Send the gold-matching proposals to the relation gate; report survivors.
 
     Facts kept / facts proposed shows gate recall on true candidates; traps
-    kept shows what still leaks. Uses the configured Jev client and profile.
+    kept shows what still leaks. Respects ``GATE_BACKEND`` (auto | jev | llm |
+    decide).
     """
+    from .extract.decide import judge_relations as decide_judge_relations
     from .extract.gate import should_promote
     from .extract.jev import RELATION_VALIDATION_THRESHOLD, SystemOneClient, judge_relations
+    from .extract.llm_gate import judge_relations as llm_judge_relations
     from .extract.profiles import get_profile
 
-    client = SystemOneClient(config)
-    if not client.enabled:
-        return "Gate probe skipped: no SystemOne key configured."
     claims = []
     for index, (proposal, _gold) in enumerate(result.matched):
         claim = {
@@ -156,7 +156,29 @@ def gate_probe(result: ProbeResult, config: Config) -> str:
             "target_type": proposal.target_type or "",
         }
         claims.append(claim)
-    verdicts = judge_relations(client, claims, profile=get_profile(config.systemone_profile))
+
+    backend = (config.gate_backend or "auto").strip().lower()
+    specs = get_document_profile(config.doc_profile).ontology.relation_specs
+    if backend == "llm":
+        if not config.llm_api_key:
+            return "Gate probe skipped: GATE_BACKEND=llm but no LLM API key configured."
+        verdicts = llm_judge_relations(
+            claims,
+            config=config,
+            specs=specs,
+            self_name=result.self_name,
+            self_terms=result.self_terms,
+        )
+    elif backend == "decide":
+        verdicts = decide_judge_relations(
+            claims, model=config.decide_model, device=config.decide_device, specs=specs,
+        )
+    else:
+        client = SystemOneClient(config)
+        if not client.enabled:
+            return "Gate probe skipped: no SystemOne key configured."
+        verdicts = judge_relations(client, claims, profile=get_profile(config.systemone_profile))
+
     kept_facts: set[int] = set()
     kept_traps: set[int] = set()
     unanswered = 0
@@ -169,6 +191,6 @@ def gate_probe(result: ProbeResult, config: Config) -> str:
             (kept_traps if gold.role == "trap" else kept_facts).add(id(gold))
     proposed_facts = {id(g) for _p, g in result.matched if g.role == "fact"}
     proposed_traps = {id(g) for _p, g in result.matched if g.role == "trap"}
-    return (f"Gate: facts kept {len(kept_facts)}/{len(proposed_facts)} proposed "
+    return (f"Gate ({backend}): facts kept {len(kept_facts)}/{len(proposed_facts)} proposed "
             f"(of {len(result.facts)}); traps kept {len(kept_traps)}/{len(proposed_traps)}; "
             f"{len(claims)} claims, {unanswered} unanswered")

@@ -40,15 +40,104 @@ RESOLVE_COMMIT_EVERY = 100
 _WHITESPACE = re.compile(r"\s+")
 _YEAR = re.compile(r"\b(1[5-9]\d{2}|20\d{2})\b")
 _EDGE_PUNCT = " \t\"'`.,;:()[]{}|"
+_HONORIFICS = frozenset({"dr", "mr", "mrs", "ms", "prof", "sir", "the"})
+_LEGAL_SUFFIX = re.compile(
+    r",?\s*\b(?:inc\.?|incorporated|corp\.?|corporation|llc|l\.l\.c\.|lp|l\.p\.|"
+    r"llp|l\.l\.p\.|ltd\.?|limited|plc|pbc|co\.?|company)\b\.?$",
+    re.IGNORECASE,
+)
 
 
 def normalize_surface(surface: str) -> str:
-    """Canonical surface: collapse whitespace and trim edge punctuation.
+    """Canonical surface: collapse whitespace (including newlines/NBSP) and trim
+    edge punctuation.
 
-    GLiNER2 can span a hard line break (``T. V.\\nSoong``) and OCR leaves
-    stray trailing punctuation; both would otherwise defeat exact/alias hits.
+    GLiNER2 and LLM extractors can span a hard line break (``T. V.\\nSoong``,
+    ``board of\\n\\ndirectors``) or copy NBSP (``Mr.\\xa0Hastings``); OCR leaves
+    stray trailing punctuation. Both would otherwise defeat exact/alias hits.
     """
     return _WHITESPACE.sub(" ", surface).strip().strip(_EDGE_PUNCT)
+
+
+def canonical_org_key(name: str) -> str:
+    """Legal-suffix and leading-article normalized key for organization matching (D51).
+
+    ``Anthropic, PBC`` and ``Anthropic`` share a key; ``The Invus Group`` and
+    ``Invus Group`` share a key. Distinct content words stay separate, so
+    ``Amazon`` never collides with ``Amazon Web Services``.
+    """
+    s = normalize_surface(name).casefold()
+    if s.startswith("the "):
+        s = s[4:]
+    prev = None
+    while prev != s:
+        prev = s
+        s = _LEGAL_SUFFIX.sub("", s).strip(" ,.")
+    return s
+
+
+def _person_tokens(name: str) -> list[str]:
+    return [t for t in re.findall(r"[a-z0-9]+", name.casefold()) if t not in _HONORIFICS]
+
+
+def collapse_surface_aliases(
+    surfaces: list[tuple[str, str | None]],
+    *,
+    self_short: str | None = None,
+    self_name: str | None = None,
+) -> dict[str, str]:
+    """Build an ambiguity-safe document-scoped alias map (D51).
+
+    - ``PERSON``: map a shorter surface (``Mr. Schulman``, ``Schulman``) to a
+      longer full name (``Brett Schulman``) ONLY when all longer same-surname
+      supersets refer to a single person (so ``Amodei`` stays untouched when
+      both ``Dario Amodei`` and ``Daniela Amodei`` appear).
+    - ``ORG``: map legal-suffix and leading-``the`` variants to the shortest
+      non-all-caps form (``Anthropic, PBC`` -> ``Anthropic``), never merging
+      distinct names (``Amazon`` stays distinct from ``Amazon Web Services``).
+    """
+    mapping: dict[str, str] = {}
+    persons = sorted(
+        {normalize_surface(s) for s, t in surfaces if s and str(t or "").upper() == "PERSON"},
+        key=len,
+        reverse=True,
+    )
+    for small in persons:
+        st = _person_tokens(small)
+        if not st:
+            continue
+        st_set = set(st)
+        last_tok = st[-1]
+        supersets = [
+            big for big in persons
+            if big != small
+            and st_set < set(_person_tokens(big))
+            and _person_tokens(big)[-1] == last_tok
+        ]
+        distinct_cores = {tuple(_person_tokens(b)) for b in supersets}
+        if len(distinct_cores) == 1:
+            mapping[small] = supersets[0]
+
+    orgs = sorted(
+        {normalize_surface(s) for s, t in surfaces if s and str(t or "").upper() == "ORG"},
+        key=len,
+    )
+    by_core: dict[str, list[str]] = {}
+    for org in orgs:
+        core = canonical_org_key(org)
+        if core:
+            by_core.setdefault(core, []).append(org)
+    for names in by_core.values():
+        if len(names) > 1:
+            non_caps = [n for n in names if not n.isupper()] or names
+            canon = min(non_caps, key=lambda n: (len(n), n))
+            for n in names:
+                if n != canon:
+                    mapping[n] = canon
+
+    if self_short and self_name and normalize_surface(self_name) != normalize_surface(self_short):
+        mapping[normalize_surface(self_name)] = normalize_surface(self_short)
+    return mapping
 
 
 def canonical_date(surface: str) -> str | None:
@@ -251,11 +340,19 @@ def _document_terms(cur, document_id: int) -> dict[str, DefinedTerm]:
         "WHERE document_id = %s",
         (document_id,),
     )
-    terms = defined_term_map(row[0], cur.fetchall())
+    mentions = cur.fetchall()
+    terms = defined_term_map(row[0], mentions)
     ref = find_self_reference(row[0])
     if ref is not None:
         for surface, name in term_map(ref).items():
             terms.setdefault(surface, DefinedTerm(surface, name, "ORG", ref.position))
+    alias_map = collapse_surface_aliases(
+        [(surface, etype) for _s, _e, surface, etype in mentions],
+        self_short=ref.short if ref else None,
+        self_name=ref.name if ref else None,
+    )
+    for short, canon in alias_map.items():
+        terms.setdefault(short, DefinedTerm(short, canon, None, 0))
     return terms
 
 
@@ -330,6 +427,18 @@ def entity_for_surface_in_doc(cur, surface: str, document_id: int) -> int | None
         (document_id, surface),
     )
     row = cur.fetchone()
+    if row:
+        return row[0]
+    cleaned = normalize_surface(surface)
+    if cleaned:
+        cur.execute(
+            "SELECT entity_id FROM mentions "
+            "WHERE document_id = %s "
+            "AND btrim(regexp_replace(surface_form, E'\\\\s+', ' ', 'g')) ILIKE %s "
+            "AND entity_id IS NOT NULL ORDER BY id LIMIT 1",
+            (document_id, cleaned),
+        )
+        row = cur.fetchone()
     return row[0] if row else None
 
 

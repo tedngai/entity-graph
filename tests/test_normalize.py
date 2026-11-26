@@ -44,3 +44,39 @@ def test_match_surface_keeps_non_dates_but_normalizes() -> None:
 
 def test_normalize_name_alias() -> None:
     assert _normalize_name("  T. V.\nSoong ") == "T. V. Soong"
+
+
+def test_canonical_org_key_merges_legal_suffixes_not_subsidiaries() -> None:
+    from entity_graph.resolve import canonical_org_key
+
+    assert canonical_org_key("Anthropic, PBC") == canonical_org_key("Anthropic")
+    assert canonical_org_key("The Invus Group, LLC") == canonical_org_key("Invus Group")
+    assert canonical_org_key("CoreWeave, Inc.") == canonical_org_key("COREWEAVE")
+    # Distinct content words must NOT collide.
+    assert canonical_org_key("Amazon") != canonical_org_key("Amazon Web Services, Inc.")
+    assert canonical_org_key("T. Rowe Price") != canonical_org_key("T. Rowe Price Associates, Inc.")
+
+
+def test_collapse_surface_aliases_is_ambiguity_safe() -> None:
+    from entity_graph.resolve import collapse_surface_aliases
+
+    surfaces = [
+        ("Brett Schulman", "PERSON"),
+        ("Mr. Schulman", "PERSON"),
+        ("Dario Amodei", "PERSON"),
+        ("Daniela Amodei", "PERSON"),
+        ("Amodei", "PERSON"),
+        ("Anthropic, PBC", "ORG"),
+        ("Anthropic", "ORG"),
+        ("Amazon", "ORG"),
+        ("Amazon Web Services, Inc.", "ORG"),
+    ]
+    aliases = collapse_surface_aliases(surfaces)
+    # Unambiguous surname/title collapses.
+    assert aliases["Mr. Schulman"] == "Brett Schulman"
+    # Ambiguous surname ("Amodei" matches both Dario and Daniela) is untouched.
+    assert "Amodei" not in aliases
+    # Legal suffix collapses to shorter clean canonical form.
+    assert aliases["Anthropic, PBC"] == "Anthropic"
+    # Distinct subsidiaries stay separate.
+    assert "Amazon" not in aliases and "Amazon Web Services, Inc." not in aliases
