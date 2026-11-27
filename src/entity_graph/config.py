@@ -2,13 +2,29 @@
 
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
 load_dotenv()  # no-op when .env is absent
+
+_PACKAGE_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "db" / "schema.sql"
+
+
+def _default_schema_path(env_value: str | None) -> Path:
+    if env_value:
+        return Path(env_value)
+    cwd_schema = Path("db/schema.sql")
+    if cwd_schema.exists():
+        return cwd_schema
+    if _PACKAGE_SCHEMA_PATH.exists():
+        return _PACKAGE_SCHEMA_PATH
+    return cwd_schema
 
 
 @dataclass(frozen=True)
@@ -124,9 +140,28 @@ class Config:
     openrouter_referer: str = ""
     openrouter_title: str = "entity-graph"
 
-    # Paths (relative to the repo root; run CLI commands from there)
-    schema_path: Path = Path("db/schema.sql")
+    # Optional OpenAI-compatible embedding endpoint (/v1/embeddings) for
+    # semantic candidate retrieval and hybrid vector+graph search (D53).
+    embed_url: str = ""
+    embed_model: str = ""
+    embed_api_key: str = ""
+    embed_dim: int | None = None
+    embed_timeout: float = 60.0
+    embed_batch_size: int = 32
+    embed_candidate_threshold: float = 0.72
+
+    # Portable project config & domain plugin hooks (D53).
+    config_path: Path | None = None
+    project_dir: Path | None = None
+    domain_plugins: tuple[str, ...] = ()
+
+    # Paths (resolves cwd db/schema.sql first, then package db/schema.sql)
+    schema_path: Path = _PACKAGE_SCHEMA_PATH
     out_dir: Path = Path("out")
+
+    @property
+    def embeddings_enabled(self) -> bool:
+        return bool(self.embed_url and self.embed_model)
 
     @property
     def dsn(self) -> str:
@@ -136,7 +171,149 @@ class Config:
         )
 
 
-def load_config() -> Config:
+def _read_config_file(path: Path) -> dict[str, Any]:
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".json":
+        data = json.loads(text)
+    else:
+        try:
+            import yaml
+        except ImportError as exc:
+            raise RuntimeError(
+                "PyYAML is required to load YAML project configs: pip install pyyaml"
+            ) from exc
+        data = yaml.safe_load(text) or {}
+    if not isinstance(data, Mapping):
+        raise ValueError(f"Project config {path} must be a mapping/object")
+    return dict(data)
+
+
+def _resolve_secret(section: Mapping[str, Any], value_key: str, env_key: str, default: str = "") -> str:
+    if section.get(env_key):
+        return os.environ.get(str(section[env_key]), "")
+    if value_key in section and section[value_key] is not None:
+        return str(section[value_key])
+    return default
+
+
+def _apply_project_file(cfg: Config, config_path: Path) -> Config:
+    """Apply a portable project config (entity_graph.yaml / .json) onto ``cfg``."""
+    resolved = config_path.expanduser().resolve()
+    if not resolved.exists():
+        raise FileNotFoundError(f"Project config not found: {resolved}")
+    # Load an optional project-local .env without clobbering already-exported env vars.
+    project_env = resolved.parent / ".env"
+    if project_env.exists():
+        load_dotenv(project_env, override=False)
+
+    raw = _read_config_file(resolved)
+    updates: dict[str, Any] = {
+        "config_path": resolved,
+        "project_dir": resolved.parent,
+    }
+
+    pg = raw.get("postgres")
+    if isinstance(pg, Mapping):
+        if pg.get("host") is not None:
+            updates["pg_host"] = str(pg["host"])
+        if pg.get("port") is not None:
+            updates["pg_port"] = int(pg["port"])
+        if pg.get("db") is not None:
+            updates["pg_db"] = str(pg["db"])
+        if pg.get("user") is not None:
+            updates["pg_user"] = str(pg["user"])
+        if "password" in pg or "password_env" in pg:
+            updates["pg_password"] = _resolve_secret(pg, "password", "password_env", cfg.pg_password)
+
+    llm = raw.get("llm")
+    if isinstance(llm, Mapping):
+        if llm.get("url"):
+            updates["llm_url"] = str(llm["url"])
+        if llm.get("model"):
+            updates["llm_model"] = str(llm["model"])
+        if "api_key" in llm or "api_key_env" in llm:
+            updates["llm_api_key"] = _resolve_secret(llm, "api_key", "api_key_env", "")
+        if llm.get("max_tokens") is not None:
+            updates["llm_max_tokens"] = int(llm["max_tokens"])
+        if llm.get("timeout") is not None:
+            updates["llm_timeout"] = float(llm["timeout"])
+        if llm.get("reasoning_effort") is not None:
+            updates["llm_reasoning_effort"] = str(llm["reasoning_effort"]).strip().lower()
+        if "enable_thinking" in llm and llm["enable_thinking"] is not None:
+            updates["llm_enable_thinking"] = bool(llm["enable_thinking"])
+        if llm.get("extraction_backend"):
+            updates["extraction_backend"] = str(llm["extraction_backend"]).strip().lower()
+        if llm.get("gate_backend"):
+            updates["gate_backend"] = str(llm["gate_backend"]).strip().lower()
+        if llm.get("chunk_mode"):
+            updates["chunk_mode"] = str(llm["chunk_mode"]).strip().lower()
+
+    dm = raw.get("decision_model")
+    if isinstance(dm, Mapping):
+        if dm.get("enabled") is False:
+            updates["systemone_api_key"] = ""
+        else:
+            if dm.get("url"):
+                updates["systemone_url"] = str(dm["url"])
+            if dm.get("model"):
+                updates["systemone_model"] = str(dm["model"])
+            if "api_key" in dm or "api_key_env" in dm:
+                updates["systemone_api_key"] = _resolve_secret(dm, "api_key", "api_key_env", "")
+            if dm.get("profile") is not None:
+                updates["systemone_profile"] = str(dm["profile"])
+            if dm.get("timeout") is not None:
+                updates["systemone_timeout"] = float(dm["timeout"])
+
+    emb = raw.get("embeddings")
+    if isinstance(emb, Mapping):
+        if emb.get("enabled") is False:
+            updates["embed_url"] = ""
+            updates["embed_model"] = ""
+        else:
+            if emb.get("url"):
+                updates["embed_url"] = str(emb["url"])
+            if emb.get("model"):
+                updates["embed_model"] = str(emb["model"])
+            if "api_key" in emb or "api_key_env" in emb:
+                updates["embed_api_key"] = _resolve_secret(emb, "api_key", "api_key_env", "")
+            if emb.get("dim") is not None:
+                updates["embed_dim"] = int(emb["dim"])
+            if emb.get("timeout") is not None:
+                updates["embed_timeout"] = float(emb["timeout"])
+            if emb.get("batch_size") is not None:
+                updates["embed_batch_size"] = int(emb["batch_size"])
+            if emb.get("candidate_threshold") is not None:
+                updates["embed_candidate_threshold"] = float(emb["candidate_threshold"])
+
+    dom = raw.get("domain")
+    if isinstance(dom, Mapping):
+        if dom.get("plugins"):
+            updates["domain_plugins"] = tuple(str(p) for p in dom["plugins"])
+        if dom.get("out_dir"):
+            out_p = Path(str(dom["out_dir"]))
+            updates["out_dir"] = out_p if out_p.is_absolute() else (resolved.parent / out_p)
+        if dom.get("schema_path"):
+            sp = Path(str(dom["schema_path"]))
+            updates["schema_path"] = sp if sp.is_absolute() else (resolved.parent / sp)
+        if dom.get("profile"):
+            # Load domain plugins BEFORE resolving a possibly custom profile name.
+            if updates.get("domain_plugins"):
+                from .plugins import load_domain_plugins
+                load_domain_plugins(updates["domain_plugins"], base_dir=resolved.parent)
+            from .doc_profiles import get_document_profile
+            prof = get_document_profile(str(dom["profile"]))
+            updates["doc_profile"] = prof.name
+            if "exclude_entity_types" not in dom:
+                updates["exclude_entity_types"] = prof.exclude_entity_types
+        if dom.get("exclude_entity_types") is not None:
+            updates["exclude_entity_types"] = frozenset(
+                str(t).strip().upper() for t in dom["exclude_entity_types"] if str(t).strip()
+            )
+
+    return replace(cfg, **updates)
+
+
+def load_config(config_path: str | Path | None = None) -> Config:
     env = os.environ.get
     pratt_key = env("PRATT_LLM_API_KEY", "")
     openrouter_key = env("OPENROUTER_API_KEY", "")
@@ -173,7 +350,7 @@ def load_config() -> Config:
 
     profile = get_document_profile(env("DOC_PROFILE", "general"))
 
-    return Config(
+    cfg = Config(
         pg_host=env("PG_HOST", "localhost"),
         pg_port=int(env("PG_PORT", "5432")),
         pg_db=env("PG_DB", "entity_graph"),
@@ -239,6 +416,17 @@ def load_config() -> Config:
         systemone_timeout=float(env("SYSTEMONE_TIMEOUT", "120")),
         openrouter_referer=env("OPENROUTER_REFERER", ""),
         openrouter_title=env("OPENROUTER_TITLE", "entity-graph"),
-        schema_path=Path(env("SCHEMA_PATH", "db/schema.sql")),
+        embed_url=env("EMBED_URL", ""),
+        embed_model=env("EMBED_MODEL", ""),
+        embed_api_key=env("EMBED_API_KEY", ""),
+        embed_dim=int(env("EMBED_DIM")) if env("EMBED_DIM") else None,
+        embed_timeout=float(env("EMBED_TIMEOUT", "60")),
+        embed_batch_size=int(env("EMBED_BATCH_SIZE", "32")),
+        embed_candidate_threshold=float(env("EMBED_CANDIDATE_THRESHOLD", "0.72")),
+        schema_path=_default_schema_path(env("SCHEMA_PATH")),
         out_dir=Path(env("OUT_DIR", "out")),
     )
+    cfg_file = config_path or env("ENTITY_GRAPH_CONFIG")
+    if cfg_file:
+        cfg = _apply_project_file(cfg, Path(cfg_file))
+    return cfg
