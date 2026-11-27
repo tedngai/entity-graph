@@ -1,0 +1,4 @@
+record_id,name,funnel_stage,target_entry_term,primary_discipline,target_program,touchpoints,last_touchpoint_date,inquiry_source,grade,high_school,guardian_names,format_preference,prior_summer_sessions,scholarship_interest,attended_events,location
+SL-HS-01,Maya Vance,enrolled,2026-Summer,Architecture,Pre-College Summer Architecture,6,2026-07-01,alumni_referral,11,LaGuardia High School,Elena Vance,commuter,Pre-College Summer Architecture 2025,no,Pre-College Showcase 2026,Brooklyn NY
+SL-HS-02,Chloe Lin,applicant,2027-Summer,Illustration,Pre-College Summer Illustration,4,2026-11-18,counselor,10,LaGuardia High School,David Lin,commuter,,yes,Pre-College Info Night,Queens NY
+SL-HS-03,Owen Grant,inquiry,2027-Summer,Architecture,Pre-College Summer Architecture,1,2026-10-03,web,9,Northside Prep,,residential,,yes,,Boston MA

@@ -1,0 +1,4 @@
+record_id,name,funnel_stage,target_entry_term,primary_discipline,target_program,touchpoints,last_touchpoint_date,inquiry_source,high_school,expected_hs_grad_year,feeder_school_tier,portfolio_status,art_awards,is_legacy,attended_pre_college,legacy_parent,attended_events,location
+SL-UG-01,Maya Vance,applicant,2027-Fall,Architecture,B.Arch,8,2026-11-10,summer_program,LaGuardia High School,2027,tier_1_art_magnet,reviewed_npd,Scholastic Gold Key,yes,yes,Elena Vance,National Portfolio Day NYC|Pratt Fall Open House,Brooklyn NY
+SL-UG-02,Lucas Rivera,event_attendee,2027-Fall,Fine Arts,BFA Fine Arts,4,2026-10-20,portfolio_day,LaGuardia High School,2027,tier_1_art_magnet,in_progress,Regional Art Prize,no,no,,National Portfolio Day NYC,Bronx NY
+SL-UG-03,Samira Okafor,inquiry,2027-Fall,Industrial Design,BFA Industrial Design,1,2026-09-05,web,Westfield High School,2027,new_school,none,,no,no,,,Newark NJ

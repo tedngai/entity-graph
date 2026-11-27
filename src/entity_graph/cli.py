@@ -132,6 +132,52 @@ def _parser() -> argparse.ArgumentParser:
     p_claims.add_argument("--stats", action="store_true",
                           help="print the ledger summary and exit")
 
+    p_table = sub.add_parser(
+        "ingest-table",
+        help="ingest structured CSV/TSV/JSON/JSONL records into entities, facets, and graph facts",
+    )
+    p_table.add_argument("--input", required=True, help="path to CSV, TSV, JSON, or JSONL file")
+    p_table.add_argument(
+        "--type", dest="facet_type", default=None,
+        help="facet type: alumni_donor | prospect_ug | prospect_grad | prospect_ce | prospect_hs_summer",
+    )
+    p_table.add_argument(
+        "--mapping", default=None,
+        help="optional JSON column-mapping file (overrides/extends defaults for real CRM exports)",
+    )
+    p_table.add_argument(
+        "--source-system", default=None,
+        help="optional source label stored in provenance (e.g. slate, raisers_edge)",
+    )
+    p_table.add_argument(
+        "--force", action="store_true",
+        help="re-ingest even if file checksum is already in documents",
+    )
+
+    sub.add_parser(
+        "sync-facets",
+        help="derive or enrich entity_facets from current graph facts (unstructured + structured)",
+    )
+
+    p_assess = sub.add_parser(
+        "assess",
+        help="compute and persist evidence-backed donor and prospect likelihood scores",
+    )
+    p_assess.add_argument(
+        "--spec", action="append", default=None,
+        help="assessment spec name (repeatable; default: all registered specs)",
+    )
+    p_assess.add_argument(
+        "--limit", type=int, default=25,
+        help="max ranked people shown per spec (default 25)",
+    )
+
+    p_prof = sub.add_parser(
+        "profile",
+        help="print a unified person dossier (aliases, facets, assessments, and graph facts)",
+    )
+    p_prof.add_argument("--name", required=True, help="person canonical name or alias")
+
     return parser
 
 
@@ -296,6 +342,46 @@ def main(argv: list[str] | None = None) -> int:
         return _claims(args, config)
     elif args.command == "eval":
         return _eval(args, config)
+    elif args.command == "ingest-table":
+        from .structured_ingest import ingest_structured_file
+        if not args.facet_type and not args.mapping:
+            print("Provide --type <facet_type> or --mapping <mapping.json>.")
+            return 2
+        summary = ingest_structured_file(
+            args.input,
+            facet_type=args.facet_type,
+            mapping_path=args.mapping,
+            source_system=args.source_system,
+            config=config,
+            force=args.force,
+        )
+        if summary["skipped_duplicate"]:
+            print(f"Skipped {args.input} (already ingested as document {summary['document_id']})")
+        else:
+            print(
+                f"Ingested {summary['records']} record(s) from {args.input} "
+                f"(doc {summary['document_id']}): {summary['facets_upserted']} facet(s), "
+                f"{summary['facts_recorded']} fact(s)"
+            )
+    elif args.command == "sync-facets":
+        from .facets import sync_facets_from_facts
+        summary = sync_facets_from_facts(config)
+        print(
+            f"Synced {summary['facets_synced']} facet(s) from facts "
+            f"({summary['new_alumni_facets']} new alumni, "
+            f"{summary['new_prospect_facets']} new prospect)"
+        )
+    elif args.command == "assess":
+        from .assessments import format_assessment_table, run_assessments
+        rows = run_assessments(config, spec_names=args.spec)
+        print(format_assessment_table(rows, limit=args.limit))
+    elif args.command == "profile":
+        from .assessments import format_person_dossier, get_person_dossier
+        dossier = get_person_dossier(config, args.name)
+        if dossier is None:
+            print(f"No live entity found matching {args.name!r}")
+            return 1
+        print(format_person_dossier(dossier))
     return 0
 
 

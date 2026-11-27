@@ -303,7 +303,7 @@ def _score_donor_capacity(ctx: EntityContext) -> AssessmentResult | None:
 
     score = _clamp01(seniority_pts + giving_pts + board_pts + wealth_pts)
     coverage = _clamp01(observed_groups / 4.0)
-    band = _band_three_tier(score, coverage, high=0.65, med=0.35)
+    band = _band_three_tier(score, coverage, high=0.60, med=0.35)
     components = {
         "seniority_leadership": round(seniority_pts, 4),
         "giving_history": round(giving_pts, 4),
@@ -1005,23 +1005,30 @@ def compute_graph_signals(
         for f in my_facts
     )
 
-    # Warm-intro shortest path in undirected view, excluding the root Pratt supernode
-    # and generic PROGRAM nodes so paths reflect real org/event/person connectors.
+    # Warm-intro shortest path in undirected view, excluding the root Pratt supernode,
+    # PROGRAM/PLACE nodes, and LOCATED_IN/OFFERED_BY edges so paths reflect real
+    # organizational, event, or personal connectors (never just sharing a city).
     warm_hops: int | None = None
     warm_path: tuple[str, ...] = ()
     anchors = trustee_or_major_ids - {entity_id}
     if anchors and entity_id in graph:
-        keep_nodes = [
+        keep_nodes = {
             n for n, data in graph.nodes(data=True)
             if not (data.get("type") == "ORG" and _is_inst(str(data.get("name", ""))))
-            and data.get("type") != "PROGRAM"
-        ]
+            and data.get("type") not in {"PROGRAM", "PLACE"}
+        }
         if entity_id in keep_nodes:
-            undir = graph.subgraph(keep_nodes).to_undirected(as_view=True)
+            undir = nx.Graph()
+            for u, v, data in graph.edges(data=True):
+                if u not in keep_nodes or v not in keep_nodes:
+                    continue
+                if data.get("relation") in {"LOCATED_IN", "OFFERED_BY"}:
+                    continue
+                undir.add_edge(u, v)
             best_len: int | None = None
             best_nodes: list[int] | None = None
             for anchor in anchors:
-                if anchor not in undir:
+                if anchor not in undir or entity_id not in undir:
                     continue
                 try:
                     path = nx.shortest_path(undir, source=entity_id, target=anchor)

@@ -1,0 +1,3 @@
+record_id,name,funnel_stage,target_entry_term,primary_discipline,target_program,touchpoints,last_touchpoint_date,inquiry_source,current_role,current_employer,industry,goal_type,format_preference,employer_sponsor_signal,prior_ce_courses,metro_commuter,attended_events,location
+SL-CE-01,Jordan Patel,event_attendee,2027-Spring,UX Design,SCPS UX Design Certificate,5,2026-11-12,employer,Product Manager,Pentagram,Design,certificate,evening,yes,Design Thinking Intensive|Figma Prototyping Lab,yes,SCPS Virtual Open House,Brooklyn NY
+SL-CE-02,Claire Novak,cold_lead,2027-Spring,Interior Design,SCPS Interior Design Certificate,1,2026-08-22,web,Account Coordinator,Midwest Retail Group,Retail,personal_enrichment,online,no,,no,,Chicago IL

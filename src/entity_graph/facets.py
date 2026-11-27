@@ -662,10 +662,17 @@ def sync_facets_from_facts(
                 elif rel == "DONATED_TO":
                     wealth_signals.append(f"donated_to:{tgt_name}")
 
-            # Enrich or create alumni_donor facet when Pratt education is attested.
+            # Enrich or create alumni_donor facet when Pratt degree/institution education is attested.
+            # Short courses / pre-college summer sessions alone do not turn a current prospect
+            # into a degree alumnus.
             has_pratt_edu = any(
                 (rel == "EDUCATED_AT" and _matches_institution(tgt_name, institution_aliases))
-                or (rel == "ENROLLED_IN" and tgt_id in pratt_program_ids)
+                or (
+                    rel == "ENROLLED_IN"
+                    and tgt_id in pratt_program_ids
+                    and _infer_prospect_track(tgt_name) not in {"prospect_hs_summer", "prospect_ce"}
+                    and not any(ft.startswith("prospect_") for ft in existing)
+                )
                 for _fid, rel, tgt_id, tgt_name, _t in rows
             )
             if has_pratt_edu or "alumni_donor" in existing:
@@ -684,10 +691,12 @@ def sync_facets_from_facts(
                         wealth_signals=_dedupe_strs(wealth_signals),
                     )
                     was_new = "alumni_donor" not in existing
+                    target_key = existing["alumni_donor"].facet_key if not was_new else "default"
                     upsert_facet(
                         cur,
                         person_id,
                         derived,
+                        facet_key=target_key,
                         evidence_fact_ids=fact_ids,
                         prefer_incoming=False,
                     )
@@ -707,10 +716,12 @@ def sync_facets_from_facts(
                     cls = get_facet_class(track)
                     derived_p = cls.from_dict({"target_program_names": _dedupe_strs(progs)})
                     was_new = track not in existing
+                    target_key = existing[track].facet_key if not was_new else "default"
                     upsert_facet(
                         cur,
                         person_id,
                         derived_p,
+                        facet_key=target_key,
                         evidence_fact_ids=fids,
                         prefer_incoming=False,
                     )

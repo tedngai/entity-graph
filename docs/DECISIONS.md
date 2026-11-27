@@ -1858,3 +1858,17 @@ persons collapse shorter title/surname variants only when a single unambiguous
 full name shares the surname, and organizations collapse exact legal-suffix and
 leading-`the` variants without merging distinct content words.
 
+## D52 — Modular person facets, first-class PROGRAM entities, mixed structured/unstructured ingestion, and evidence-backed assessments
+
+**Status:** accepted · **Date:** 2026-11-27
+
+**Context.** Supporting five distinct person-profiling use cases (Pratt alumni donors plus four prospective student tracks: Undergraduate, Graduate, Continuing Education, and High School Pre-College/Summer) without splitting one human across disconnected schemas or requiring DB migrations whenever new attributes emerge.
+
+**Decision.**
+1. **Composition over inheritance (`entity_facets`, migration 007):** Keep one canonical row in `entities` per person; attach typed, versioned facets (`alumni_donor`, `prospect_ug`, `prospect_grad`, `prospect_ce`, `prospect_hs_summer`) in `entity_facets` (JSONB `properties` + `facet_key` + `source_document_id` + `evidence_fact_ids`). Stdlib `dataclasses` in `facets.py` validate known fields and preserve undeclared future properties flat in JSONB via `extra`, so adding a field later needs zero migrations.
+2. **First-class `PROGRAM` type and domain modules:** Promote `program` -> `PROGRAM` in `extract/ontology.py`, append `education` (`enrolled_in`, `interested_in`, `offered_by`) and `engagement` (`participated_in`, `donated_to`) relation modules, and register the `pratt_people` `DocumentProfile` (leaving `general`, `sec_filing`, and `history_book` untouched).
+3. **Mixed ingestion (`structured_ingest.py`):** Ingest CSV/TSV/JSON/JSONL exports via declarative `ColumnMapping` specs (with 5 defaults + `--mapping custom.json`). Each file is registered in `documents` (sha256-idempotent), entities resolve through `resolve.ensure_entity`, typed facets upsert into `entity_facets`, and relational columns emit graph `relationships` + `facts` so NetworkX sees one unified graph across CRM tables and unstructured prose.
+4. **Evidence-backed scoring (`assessments.py`, `assessments` table):** Versioned pure-Python `AssessmentSpec` functions (`donor_capacity`, `donor_affinity`, `donor_propensity`, and 4 track-calibrated `prospect_*_likelihood` specs) store `[0, 1]` scores, actionable bands, `coverage` ratios (separating low fit from thin data), transparent `components` breakdowns, and mandatory `fact_ids`/`facet_ids` provenance (`CHECK` constraint prevents ungrounded rows). NetworkX signals compute feeder-school peer counts, employer alumni clusters, legacy ties, and warm-intro shortest paths (excluding the Pratt supernode).
+5. **Merge safety (`curate.py`):** `_merge()` repoints `entity_facets` and `assessments` onto the surviving entity while retiring conflicting loser rows (`is_current = FALSE`, never hard-deleted).
+
+

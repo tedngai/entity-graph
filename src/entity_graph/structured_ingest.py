@@ -344,17 +344,20 @@ def load_mapping(path: str | Path) -> ColumnMapping:
     )
 
 
+_PLACEHOLDER_VALUES = frozenset({"unknown", "none", "n/a", "na", "null", "-", "--"})
+
+
 def _split_multi(value: Any, multi: bool) -> list[str]:
     if value is None:
         return []
     if isinstance(value, (list, tuple)):
-        return [str(v).strip() for v in value if str(v).strip()]
-    text = str(value).strip()
-    if not text:
-        return []
-    if not multi:
-        return [text]
-    return [p.strip() for p in text.replace(";", "|").split("|") if p.strip()]
+        items = [str(v).strip() for v in value if str(v).strip()]
+    else:
+        text = str(value).strip()
+        if not text:
+            return []
+        items = [text] if not multi else [p.strip() for p in text.replace(";", "|").split("|") if p.strip()]
+    return [item for item in items if item.lower() not in _PLACEHOLDER_VALUES]
 
 
 def _ci_lookup(row: Mapping[str, Any]) -> dict[str, Any]:

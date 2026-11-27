@@ -256,13 +256,23 @@ def extract_documents(config: Config | None = None, force: bool = False) -> int:
     extractor = get_extractor(config.extraction_backend, config)
     processed = 0
     with connect(config) as conn, conn.cursor() as cur:
+        # Structured table imports (CSV/JSON via ingest-table) already emit
+        # entities, facets, and facts directly; do not mine raw CSV text as prose.
+        unstructured_filter = (
+            "COALESCE((d.metadata->>'structured')::boolean, FALSE) = FALSE "
+            "AND COALESCE(d.content_type, '') NOT IN ('csv', 'tsv', 'json', 'jsonl')"
+        )
         if force:
-            cur.execute("SELECT id, doc_key, raw_text FROM documents ORDER BY id")
+            cur.execute(
+                f"SELECT d.id, d.doc_key, d.raw_text FROM documents d "
+                f"WHERE {unstructured_filter} ORDER BY d.id"
+            )
         else:
             cur.execute(
-                "SELECT d.id, d.doc_key, d.raw_text FROM documents d "
-                "WHERE NOT EXISTS (SELECT 1 FROM mentions m WHERE m.document_id = d.id) "
-                "ORDER BY id"
+                f"SELECT d.id, d.doc_key, d.raw_text FROM documents d "
+                f"WHERE {unstructured_filter} "
+                f"AND NOT EXISTS (SELECT 1 FROM mentions m WHERE m.document_id = d.id) "
+                f"ORDER BY d.id"
             )
         for doc_id, doc_key, text in cur.fetchall():
             if not text:

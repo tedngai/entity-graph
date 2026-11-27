@@ -278,3 +278,16 @@ def test_compute_graph_signals_excludes_pratt_supernode_for_warm_intros() -> Non
     assert maya_sig.feeder_school_alumni_count == 1
     assert maya_sig.has_pratt_legacy_parent is True
     assert maya_sig.legacy_parent_names == ("Elena Vance",)
+
+    # Sharing only a city via LOCATED_IN must NOT count as a warm intro even if untyped.
+    g.add_node(4, name="Trevor Blake", type="PERSON")
+    g.add_node(70, name="Brooklyn NY", type="MISC")
+    g.add_edge(1, 70, key="LOCATED_IN", relation="LOCATED_IN")
+    g.add_edge(4, 70, key="LOCATED_IN", relation="LOCATED_IN")
+    facts_by_entity[4] = [FactRecord(8, "out", "LOCATED_IN", 70, "Brooklyn NY", "MISC")]
+    facets_by_entity[4] = [_sf(4, 4, AlumniDonorFacet())]
+    trevor_sig = compute_graph_signals(
+        g, 4, facts_by_entity=facts_by_entity, facets_by_entity=facets_by_entity
+    )
+    assert trevor_sig.warm_intro_hops is None
+    assert trevor_sig.warm_intro_path == ()
