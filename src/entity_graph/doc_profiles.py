@@ -154,8 +154,35 @@ HISTORY_BOOK = _profile(
     ),
 )
 
+# --- Pratt person profiling (alumni donors & prospective students) ----------
+_PRATT_ENTITIES = {
+    "person": "Named individual people (alumni, prospects, guardians, faculty, trustees)",
+    "organization": "Universities, high schools, studios, firms, foundations, or boards",
+    "program": "Named academic degree programs, certificates, or pre-college summer tracks",
+    "location": "Cities, states, countries, or neighborhoods",
+    "event": "Named events such as campus tours, portfolio days, exhibitions, or galas",
+    "product": "Named artworks, books, buildings, or design products",
+    "concept": "Abstract disciplines or awards that are not the types above",
+    "date": "Dates or years",
+}
+_PRATT_LABELS = {**LABEL_TO_TYPE, "program": "PROGRAM", "product": "PRODUCT"}
+_PRATT_MODULES = ("core", "education", "engagement")
+
+PRATT_PEOPLE = _profile(
+    "pratt_people",
+    "Alumni donor and prospective student profiling: core relations plus "
+    "first-class academic programs, event participation, and philanthropy.",
+    _PRATT_ENTITIES, _PRATT_LABELS, _PRATT_MODULES,
+    default_hide=(
+        "students", "student", "alumni", "alumnus", "alumna", "applicants",
+        "applicant", "prospects", "prospect", "donors", "donor", "faculty",
+        "professors", "parents", "guardians", "trustees", "graduates",
+        "undergraduates", "classmates", "designers", "artists", "architects",
+    ),
+)
+
 PROFILES: dict[str, DocumentProfile] = {
-    profile.name: profile for profile in (GENERAL, SEC_FILING, HISTORY_BOOK)
+    profile.name: profile for profile in (GENERAL, SEC_FILING, HISTORY_BOOK, PRATT_PEOPLE)
 }
 
 

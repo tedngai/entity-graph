@@ -28,6 +28,7 @@ LABEL_TO_TYPE: dict[str, str] = {
     "organization": "ORG",
     "location": "PLACE",
     "event": "EVENT",
+    "program": "PROGRAM",
     "product": "CONCEPT",
     "concept": "CONCEPT",
     "date": "DATE",
@@ -41,6 +42,7 @@ _TYPE_ALIASES: dict[str, str] = {
     "location": "location",
     "place": "location",
     "event": "event",
+    "program": "program",
     "product": "product",
     "concept": "concept",
     "date": "date",
@@ -107,6 +109,9 @@ RELATION_GROUPS: dict[str, str] = {
     "conflict": "a lawsuit or stated opposition",
     "location": "where an entity is",
     "creation": "who makes or develops a product",
+    "education": "enrollment, interest, or sponsorship of academic programs",
+    "engagement": "attendance or participation in named events",
+    "philanthropy": "charitable gifts, grants, or sponsorships",
 }
 
 # Schema modules. A document profile is a choice of modules; ``core`` holds
@@ -118,6 +123,8 @@ SCHEMA_MODULES: dict[str, str] = {
     "finance": "lending, underwriting and auditing (FIBO's financial roles)",
     "legal": "litigation",
     "politics": "alliances and opposition between people and institutions",
+    "education": "academic programs, enrollment, and prospect interest",
+    "engagement": "event participation and philanthropy",
 }
 
 _ACE, _KBP, _WD, _SO, _FIBO = "ACE2005", "TAC-KBP", "Wikidata", "schema.org", "FIBO"
@@ -289,6 +296,45 @@ RELATION_REGISTRY: tuple[RelationSpec, ...] = (
               "polytechnic*", "conservator*", "seminar*", "faculty", "professor*",
               "lecturer*", "fellow*", "scholar*", "thesis", "dissertation*", "taught",
               "teach*", "tutor*")),
+    # Education and engagement modules for person profiling (D52): first-class
+    # PROGRAM nodes, event attendance, and philanthropic gifts.
+    RelationSpec(
+        "enrolled_in", ("person",), ("program",), module="education", group="education",
+        meaning="head is enrolled in, completed, or graduated from tail, a specific academic "
+                "degree, certificate, or pre-college program",
+        maps=((_SO, "alumniOf"),),
+        cues=("enrol*", "major*", "program*", "degree*", "certificate*", "b.arch", "m.arch",
+              "bfa", "b.f.a.", "mfa", "m.f.a.", "b.s.", "m.s.", "graduat*", "class of",
+              "pre-college", "summer", "course*", "track*", "studied", "concentrat*")),
+    RelationSpec(
+        "interested_in", ("person",), ("program",), module="education", group="education",
+        meaning="head inquired about, applied to, or expressed interest in studying tail, a "
+                "specific academic program",
+        cues=("inquir*", "appl*", "prospective", "interest*", "consider*", "portfolio*",
+              "admit*", "deposit*", "waitlist*", "program*", "major*", "certificate*")),
+    RelationSpec(
+        "offered_by", ("program",), ("organization",), unique_head=True,
+        module="education", group="education",
+        meaning="head, an academic program or certificate, is offered or administered by tail, "
+                "a school, department, or university",
+        maps=((_SO, "provider"),),
+        cues=("offer*", "school*", "department*", "institute*", "college*", "universit*",
+              "program*", "certificate*", "division*", "scps")),
+    RelationSpec(
+        "participated_in", ("person",), ("event",), module="engagement", group="engagement",
+        meaning="head attended, spoke at, exhibited in, or participated in tail, a named event",
+        maps=((_WD, "P1344"), (_SO, "performerIn")),
+        cues=("attend*", "participat*", "visit*", "tour*", "open house", "portfolio day",
+              "exhibit*", "gala", "reunion*", "conference*", "panel*", "workshop*", "summit*",
+              "lecture*", "keynote*", "symposium*", "showcase*", "event*", "session*")),
+    RelationSpec(
+        "donated_to", ("person", "organization"), ("organization",),
+        module="engagement", group="philanthropy",
+        meaning="head made a charitable donation, endowment gift, grant, or sponsorship to tail",
+        maps=((_SO, "sponsor"),),
+        cues=("donat*", "gift*", "endow*", "pledg*", "grant*", "philanthrop*", "benefactor*",
+              "sponsor*", "contribut*", "scholarship*", "fellowship*", "fund*", "bequest*",
+              "charity", "charit*", "foundation*")),
 )
 
 

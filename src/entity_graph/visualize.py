@@ -10,7 +10,9 @@ log = logging.getLogger(__name__)
 TYPE_COLORS = {
     "PERSON": "#4e79a7",
     "ORG": "#f28e2b",
+    "PROGRAM": "#76b7b2",
     "PLACE": "#59a14f",
+    "PRODUCT": "#edc948",
     "CONCEPT": "#b07aa1",
     "EVENT": "#e15759",
     "DATE": "#9c755f",

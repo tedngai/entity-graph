@@ -15,9 +15,10 @@ from entity_graph.extract.ontology import RELATION_SPECS, is_symmetric, legal_re
 
 
 def test_registry_and_lookup() -> None:
-    assert set(PROFILES) == {"general", "sec_filing", "history_book"}
+    assert set(PROFILES) == {"general", "sec_filing", "history_book", "pratt_people"}
     assert get_document_profile("").name == "general"
     assert get_document_profile("SEC_FILING").name == "sec_filing"
+    assert get_document_profile("PRATT_PEOPLE").name == "pratt_people"
     with pytest.raises(ValueError):
         get_document_profile("novel")
 
@@ -111,3 +112,19 @@ def test_family_and_education_are_core_relations() -> None:
     assert not is_symmetric("PARENT_OF")
     assert legal_relations("person", "person") == ["SPOUSE_OF", "PARENT_OF", "SIBLING_OF"]
     assert "EDUCATED_AT" in legal_relations("person", "organization")
+
+
+def test_pratt_people_profile_adds_program_and_engagement_relations() -> None:
+    pratt = get_document_profile("pratt_people").ontology
+    assert pratt.label_to_type["program"] == "PROGRAM"
+    assert "program" in pratt.entity_descriptions
+    names = {spec.name for spec in pratt.relation_specs}
+    assert {"enrolled_in", "interested_in", "offered_by", "participated_in", "donated_to"} <= names
+    assert legal_relations("PERSON", "PROGRAM", pratt.relation_specs) == [
+        "ENROLLED_IN", "INTERESTED_IN",
+    ]
+    assert legal_relations("PROGRAM", "ORG", pratt.relation_specs) == ["OFFERED_BY"]
+    assert "PARTICIPATED_IN" in legal_relations("PERSON", "EVENT", pratt.relation_specs)
+    assert "DONATED_TO" in legal_relations("PERSON", "ORG", pratt.relation_specs)
+    # General profile stays untouched.
+    assert legal_relations("PERSON", "PROGRAM") == []
