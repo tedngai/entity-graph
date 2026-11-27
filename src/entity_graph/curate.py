@@ -160,6 +160,43 @@ def _merge(cur, winner_id: int, loser_id: int) -> dict:
 
     # 3. provenance: mentions follow the surviving entity.
     cur.execute("UPDATE mentions SET entity_id = %s WHERE entity_id = %s", (winner_id, loser_id))
+    # 3b. modular facets & assessments follow the winner without violating
+    # current-row unique constraints (retire conflicting loser rows cleanly).
+    cur.execute(
+        "SELECT 1 FROM information_schema.tables "
+        "WHERE table_schema = current_schema() AND table_name = 'entity_facets'"
+    )
+    if cur.fetchone():
+        cur.execute(
+            """
+            UPDATE entity_facets lf
+            SET is_current = FALSE, updated_at = now()
+            WHERE lf.entity_id = %s AND lf.is_current
+              AND EXISTS (
+                  SELECT 1 FROM entity_facets wf
+                  WHERE wf.entity_id = %s AND wf.is_current
+                    AND wf.facet_type = lf.facet_type AND wf.facet_key = lf.facet_key
+              )
+            """,
+            (loser_id, winner_id),
+        )
+        cur.execute(
+            "UPDATE entity_facets SET entity_id = %s WHERE entity_id = %s",
+            (winner_id, loser_id),
+        )
+    cur.execute(
+        "SELECT 1 FROM information_schema.tables "
+        "WHERE table_schema = current_schema() AND table_name = 'assessments'"
+    )
+    if cur.fetchone():
+        cur.execute(
+            "UPDATE assessments SET is_current = FALSE WHERE entity_id = %s AND is_current",
+            (loser_id,),
+        )
+        cur.execute(
+            "UPDATE assessments SET entity_id = %s WHERE entity_id = %s",
+            (winner_id, loser_id),
+        )
     # 4. the curator queue no longer has a question about the loser.
     cur.execute(
         "DELETE FROM curator_queue WHERE entity_id = %s OR candidate_id = %s",
