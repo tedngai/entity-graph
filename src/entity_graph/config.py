@@ -227,26 +227,31 @@ def _apply_project_file(cfg: Config, config_path: Path) -> Config:
 
     llm = raw.get("llm")
     if isinstance(llm, Mapping):
-        if llm.get("url"):
-            updates["llm_url"] = str(llm["url"])
-        if llm.get("model"):
-            updates["llm_model"] = str(llm["model"])
-        if "api_key" in llm or "api_key_env" in llm:
-            updates["llm_api_key"] = _resolve_secret(llm, "api_key", "api_key_env", "")
-        if llm.get("max_tokens") is not None:
-            updates["llm_max_tokens"] = int(llm["max_tokens"])
-        if llm.get("timeout") is not None:
-            updates["llm_timeout"] = float(llm["timeout"])
-        if llm.get("reasoning_effort") is not None:
-            updates["llm_reasoning_effort"] = str(llm["reasoning_effort"]).strip().lower()
-        if "enable_thinking" in llm and llm["enable_thinking"] is not None:
-            updates["llm_enable_thinking"] = bool(llm["enable_thinking"])
-        if llm.get("extraction_backend"):
-            updates["extraction_backend"] = str(llm["extraction_backend"]).strip().lower()
-        if llm.get("gate_backend"):
-            updates["gate_backend"] = str(llm["gate_backend"]).strip().lower()
-        if llm.get("chunk_mode"):
-            updates["chunk_mode"] = str(llm["chunk_mode"]).strip().lower()
+        if llm.get("enabled") is False:
+            updates["llm_url"] = ""
+            updates["llm_model"] = ""
+            updates["llm_api_key"] = ""
+        else:
+            if "url" in llm:
+                updates["llm_url"] = str(llm["url"] or "")
+            if "model" in llm:
+                updates["llm_model"] = str(llm["model"] or "")
+            if "api_key" in llm or "api_key_env" in llm:
+                updates["llm_api_key"] = _resolve_secret(llm, "api_key", "api_key_env", "")
+            if llm.get("max_tokens") is not None:
+                updates["llm_max_tokens"] = int(llm["max_tokens"])
+            if llm.get("timeout") is not None:
+                updates["llm_timeout"] = float(llm["timeout"])
+            if llm.get("reasoning_effort") is not None:
+                updates["llm_reasoning_effort"] = str(llm["reasoning_effort"]).strip().lower()
+            if "enable_thinking" in llm and llm["enable_thinking"] is not None:
+                updates["llm_enable_thinking"] = bool(llm["enable_thinking"])
+            if llm.get("extraction_backend"):
+                updates["extraction_backend"] = str(llm["extraction_backend"]).strip().lower()
+            if llm.get("gate_backend"):
+                updates["gate_backend"] = str(llm["gate_backend"]).strip().lower()
+            if llm.get("chunk_mode"):
+                updates["chunk_mode"] = str(llm["chunk_mode"]).strip().lower()
 
     dm = raw.get("decision_model")
     if isinstance(dm, Mapping):

@@ -554,6 +554,10 @@ def ingest_structured_file(
     extractor = f"structured:{mapping.source_system}"
     client = SystemOneClient(config)
     jev_client = client if client.enabled else None
+    embed_client = None
+    if config.embeddings_enabled:
+        from .embeddings import EmbeddingClient
+        embed_client = EmbeddingClient(config)
 
     with connect(config) as conn, conn.cursor() as cur:
         cur.execute("SELECT id FROM documents WHERE checksum = %s LIMIT 1", (checksum,))
@@ -601,7 +605,10 @@ def ingest_structured_file(
             ckey = (name.casefold(), etype)
             if ckey in entity_cache:
                 return entity_cache[ckey]
-            eid = ensure_entity(cur, name, etype, client=jev_client, document_id=doc_id)
+            eid = ensure_entity(
+                cur, name, etype, client=jev_client, document_id=doc_id,
+                embed_client=embed_client, embed_threshold=config.embed_candidate_threshold,
+            )
             entity_cache[ckey] = eid
             return eid
 

@@ -298,3 +298,29 @@ JOIN entities e ON e.id = a.entity_id
 WHERE a.is_current
   AND e.merged_into IS NULL
   AND NOT e.is_hidden;
+
+-- ----------------------------------------------------------------------------
+-- entity_embeddings & fact_embeddings: portable vector store for semantic
+-- candidate retrieval and hybrid GraphRAG search (D53, migration 008).
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS entity_embeddings (
+    entity_id    BIGINT PRIMARY KEY REFERENCES entities (id) ON DELETE CASCADE,
+    model        TEXT NOT NULL,
+    dim          INTEGER NOT NULL CHECK (dim > 0),
+    content_hash TEXT NOT NULL,
+    source_text  TEXT NOT NULL,
+    embedding    REAL[] NOT NULL,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_entity_embeddings_model ON entity_embeddings (model);
+
+CREATE TABLE IF NOT EXISTS fact_embeddings (
+    fact_id      BIGINT PRIMARY KEY REFERENCES facts (id) ON DELETE CASCADE,
+    model        TEXT NOT NULL,
+    dim          INTEGER NOT NULL CHECK (dim > 0),
+    content_hash TEXT NOT NULL,
+    source_text  TEXT NOT NULL,
+    embedding    REAL[] NOT NULL,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_fact_embeddings_model ON fact_embeddings (model);

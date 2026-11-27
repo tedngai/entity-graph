@@ -1871,4 +1871,17 @@ leading-`the` variants without merging distinct content words.
 4. **Evidence-backed scoring (`assessments.py`, `assessments` table):** Versioned pure-Python `AssessmentSpec` functions (`donor_capacity`, `donor_affinity`, `donor_propensity`, and 4 track-calibrated `prospect_*_likelihood` specs) store `[0, 1]` scores, actionable bands, `coverage` ratios (separating low fit from thin data), transparent `components` breakdowns, and mandatory `fact_ids`/`facet_ids` provenance (`CHECK` constraint prevents ungrounded rows). NetworkX signals compute feeder-school peer counts, employer alumni clusters, legacy ties, and warm-intro shortest paths (excluding the Pratt supernode).
 5. **Merge safety (`curate.py`):** `_merge()` repoints `entity_facets` and `assessments` onto the surviving entity while retiring conflicting loser rows (`is_current = FALSE`, never hard-deleted).
 
+## D53 — Portable multi-project config (`--config`), domain plugins, and optional embeddings layer
+
+**Status:** accepted · **Date:** 2026-11-27
+
+**Context.** Deploying `entity-graph` across arbitrary projects requires running from any project folder (not only the repo root), isolating each project's Postgres DB, small LLM endpoint, optional decision model (Jev / SystemOne), and optional embedding endpoint without leaking secrets or hard-coding domain schemas into core code.
+
+**Decision.**
+1. **Portable project config (`config.py`, `--config entity_graph.yaml` / `ENTITY_GRAPH_CONFIG`):** Load structured YAML/JSON configs with 4 clean slots (`postgres`, `llm`, `decision_model`, `embeddings`) plus `domain` (`profile`, `plugins`, `out_dir`). Secrets are referenced via `*_env` keys resolved from environment or a project-local `.env`. `schema_path` automatically resolves to the installed package's `db/schema.sql` when invoked outside the repo root.
+2. **Project-local domain plugins (`plugins.py`):** Projects can drop `.py` modules (registering custom facets, mappings, assessments, or document profiles) or `.json` column mappings into their own repo and list them under `domain.plugins`.
+3. **Optional embeddings (`embeddings.py`, migration 008):** OpenAI-compatible `/v1/embeddings` client storing vectors in portable PostgreSQL `REAL[]` columns (`entity_embeddings`, `fact_embeddings`) keyed by `(model, content_hash)` — works on every Postgres server regardless of `pgvector` availability and across any vector dimension without DDL migrations. Powers two features: (a) semantic candidate retrieval in `resolve.ensure_entity` alongside `pg_trgm` before handing pairs to a decision model or `curator_queue`, and (b) hybrid semantic + 1-hop graph search (`entity-graph search`, with graceful `pg_trgm` fallback when embeddings are disabled).
+4. **Preflight & scaffolding (`preflight.py`):** `entity-graph init-config` writes a starter `entity_graph.yaml`; `entity-graph doctor` validates Postgres, extensions, schema tables, LLM, decision model, and embedding endpoints before ingestion.
+
+
 

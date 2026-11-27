@@ -18,6 +18,11 @@ def _parser() -> argparse.ArgumentParser:
                     "store key facts in PostgreSQL, analyze and visualize with NetworkX.",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    parser.add_argument(
+        "-c", "--config", default=None,
+        help="path to portable project config (entity_graph.yaml or .json); "
+             "also configurable via ENTITY_GRAPH_CONFIG",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init-db", help="apply db/schema.sql to the database")
@@ -178,6 +183,44 @@ def _parser() -> argparse.ArgumentParser:
     )
     p_prof.add_argument("--name", required=True, help="person canonical name or alias")
 
+    p_init_cfg = sub.add_parser(
+        "init-config",
+        help="generate a starter entity_graph.yaml project config in any project directory",
+    )
+    p_init_cfg.add_argument("--out", default="entity_graph.yaml", help="output YAML path")
+    p_init_cfg.add_argument("--db", default="my_project_graph", help="PostgreSQL database name")
+    p_init_cfg.add_argument("--host", default="localhost", help="PostgreSQL host")
+    p_init_cfg.add_argument("--port", type=int, default=55432, help="PostgreSQL port")
+    p_init_cfg.add_argument("--user", default="tedngai", help="PostgreSQL user")
+    p_init_cfg.add_argument("--profile", default="general", help="document profile name")
+    p_init_cfg.add_argument("--embed-url", default="http://127.0.0.1:8000/v1/embeddings")
+    p_init_cfg.add_argument("--embed-model", default="BAAI/bge-m3")
+    p_init_cfg.add_argument("--enable-embeddings", action="store_true")
+    p_init_cfg.add_argument("--enable-decision-model", action="store_true")
+
+    p_doc = sub.add_parser(
+        "doctor",
+        help="preflight check Postgres, schema path, LLM, decision model, and embedding endpoints",
+    )
+    p_doc.add_argument(
+        "--no-ping", action="store_true",
+        help="check Postgres and config only without sending test HTTP calls to LLM/embedding APIs",
+    )
+
+    p_emb = sub.add_parser(
+        "embed",
+        help="compute/refresh entity and fact embeddings using the configured /v1/embeddings endpoint",
+    )
+    p_emb.add_argument("--force", action="store_true", help="re-embed unchanged rows")
+
+    p_search = sub.add_parser(
+        "search",
+        help="hybrid semantic + 1-hop graph search (falls back to pg_trgm if embeddings are disabled)",
+    )
+    p_search.add_argument("--query", required=True, help="natural-language or keyword query")
+    p_search.add_argument("--top-k", type=int, default=8, help="max entities/facts returned")
+    p_search.add_argument("--hops", type=int, default=1, help="graph expansion hops (0 or 1)")
+
     return parser
 
 
@@ -188,8 +231,28 @@ def main(argv: list[str] | None = None) -> int:
         format="%(levelname)s %(name)s: %(message)s",
     )
 
+    if args.command == "init-config":
+        from .preflight import scaffold_project_config
+        written = scaffold_project_config(
+            args.out,
+            pg_host=args.host,
+            pg_port=args.port,
+            pg_db=args.db,
+            pg_user=args.user,
+            doc_profile=args.profile,
+            embed_url=args.embed_url,
+            embed_model=args.embed_model,
+            embed_enabled=args.enable_embeddings,
+            dm_enabled=args.enable_decision_model,
+        )
+        print(f"Wrote starter project config to {written}")
+        return 0
+
     from .config import load_config
-    config = load_config()
+    config = load_config(args.config)
+    if config.domain_plugins:
+        from .plugins import load_domain_plugins
+        load_domain_plugins(config.domain_plugins, base_dir=config.project_dir)
     if getattr(args, "escalate", False):
         from dataclasses import replace
 
@@ -382,6 +445,24 @@ def main(argv: list[str] | None = None) -> int:
             print(f"No live entity found matching {args.name!r}")
             return 1
         print(format_person_dossier(dossier))
+    elif args.command == "doctor":
+        from .preflight import format_preflight_report, run_preflight
+        report = run_preflight(config, ping_remote=not args.no_ping)
+        print(format_preflight_report(report))
+        if any(info.get("status") == "error" for info in report.values()):
+            return 1
+    elif args.command == "embed":
+        from .embeddings import embed_graph
+        summary = embed_graph(config, force=args.force)
+        print(
+            f"Embedded with {summary['model']}: "
+            f"{summary['entities_embedded']} entities (+{summary['entities_skipped']} cached), "
+            f"{summary['facts_embedded']} facts (+{summary['facts_skipped']} cached)"
+        )
+    elif args.command == "search":
+        from .embeddings import format_search_results, hybrid_search
+        res = hybrid_search(config, args.query, top_k=args.top_k, hops=args.hops)
+        print(format_search_results(res))
     return 0
 
 

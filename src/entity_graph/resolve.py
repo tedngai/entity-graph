@@ -276,12 +276,15 @@ def _queue_curator(cur, entity_id: int, candidate_id: int, verdict) -> None:
 def ensure_entity(cur, surface: str, entity_type: str | None = None,
                   client: SystemOneClient | None = None,
                   document_id: int | None = None,
-                  char_start: int | None = None) -> int:
+                  char_start: int | None = None,
+                  embed_client=None,
+                  embed_threshold: float = 0.72) -> int:
     """Return the canonical entity id for a surface form, creating one if needed.
 
-    Exact/alias hits return immediately. A trigram-only candidate is accepted
-    as-is unless a Jev client is enabled, in which case the pair is routed by
-    Jev's alignment verdict (merge / curator / separate).
+    Exact/alias hits return immediately. A trigram candidate (or semantic
+    embedding candidate when ``embed_client`` is enabled) is routed through
+    Jev when enabled; semantic-only hits without Jev merge only at >=0.90 and
+    otherwise queue for curator review rather than silently over-merging.
     """
     key = match_surface(surface, entity_type)
     exact = find_exact_or_alias(cur, key)
@@ -290,6 +293,21 @@ def ensure_entity(cur, surface: str, entity_type: str | None = None,
         return exact
 
     fuzzy = find_trigram_candidate(cur, key)
+    semantic_score: float | None = None
+    if fuzzy is None and embed_client is not None and getattr(embed_client, "enabled", False):
+        from .embeddings import find_semantic_candidate
+
+        sem = find_semantic_candidate(
+            cur,
+            key,
+            entity_type=entity_type,
+            embed_client=embed_client,
+            threshold=embed_threshold,
+        )
+        if sem is not None:
+            fuzzy = (sem[0], sem[1], sem[2])
+            semantic_score = sem[3]
+
     if fuzzy is not None and client is not None and client.enabled:
         candidate_id, candidate_name, candidate_type = fuzzy
         mention_profile: dict = {"name": surface, "kind": entity_type}
@@ -322,6 +340,24 @@ def ensure_entity(cur, surface: str, entity_type: str | None = None,
         # verdict is None (call failed / disabled mid-run): fall back below.
 
     if fuzzy is not None:
+        if semantic_score is not None:
+            if semantic_score >= 0.90:
+                add_alias(cur, fuzzy[0], surface, source="embedding")
+                _set_type_if_missing(cur, fuzzy[0], entity_type)
+                log.info("Embedding merge %r -> entity %s (cosine %.3f)",
+                         surface, fuzzy[0], semantic_score)
+                return fuzzy[0]
+            new_id = _create_entity(cur, surface, entity_type)
+            cur.execute(
+                "INSERT INTO curator_queue (entity_id, candidate_id, score, sidecars, reason) "
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (entity_id, candidate_id) DO NOTHING",
+                (new_id, fuzzy[0], semantic_score,
+                 json.dumps({"cosine": round(semantic_score, 4)}),
+                 "Semantic embedding candidate (borderline cosine)"),
+            )
+            log.info("Embedding curator: %r vs entity %s (cosine %.3f) queued",
+                     surface, fuzzy[0], semantic_score)
+            return new_id
         _set_type_if_missing(cur, fuzzy[0], entity_type)
         return fuzzy[0]
 
@@ -367,10 +403,16 @@ def resolve_unresolved(config: Config | None = None) -> int:
     """
     config = config or load_config()
     client = SystemOneClient(config)
+    embed_client = None
+    if config.embeddings_enabled:
+        from .embeddings import EmbeddingClient
+        embed_client = EmbeddingClient(config)
+        log.info("Semantic embedding retrieval enabled (%s, model %s)", embed_client.url, embed_client.model)
     if client.enabled:
         log.info("Jev entity alignment enabled (%s, model %s)", client.url, client.model)
     else:
-        log.info("Jev disabled (no API key); using exact/alias/trigram only")
+        log.info("Jev disabled (no API key); using exact/alias/trigram%s",
+                 "+embedding" if embed_client else " only")
 
     linked = 0
     retyped = 0
@@ -399,6 +441,7 @@ def resolve_unresolved(config: Config | None = None) -> int:
             entity_id = ensure_entity(
                 cur, surface, entity_type,
                 client=client, document_id=document_id, char_start=char_start,
+                embed_client=embed_client, embed_threshold=config.embed_candidate_threshold,
             )
             cur.execute(
                 "UPDATE mentions SET entity_id = %s WHERE id = %s", (entity_id, mention_id)
